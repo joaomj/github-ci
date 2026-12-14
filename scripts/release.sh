@@ -18,18 +18,16 @@ die() { printf 'release.sh: %s\n' "$*" >&2; exit 1; }
 note() { printf '==> %s\n' "$*"; }
 
 repo=joaomj/github-ci
-config_ref=v0.7.2
 tag=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --config-ref) config_ref=$2; shift 2 ;;
     -*) die "unknown option $1" ;;
     *) tag=$1; shift ;;
   esac
 done
 
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: release.sh [--config-ref REF] vMAJOR.MINOR.PATCH"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: release.sh vMAJOR.MINOR.PATCH"
 major="${tag%%.*}"
 
 root="$(git rev-parse --show-toplevel)"
@@ -55,7 +53,7 @@ git push --quiet origin "$tag"
 
 note "Running the canary against $tag"
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-gh workflow run canary.yml --repo "$repo" --ref "$tag" --field "config-ref=$config_ref" >/dev/null
+gh workflow run canary.yml --repo "$repo" --ref "$tag" >/dev/null
 
 run_id=""
 for _ in $(seq 1 30); do

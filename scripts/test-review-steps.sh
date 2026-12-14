@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Test the shell steps of the review workflow offline.
+#
+#   scripts/test-review-steps.sh
+#
+# Extracts the history, prompt, and post steps from ai-review.yml and runs them
+# against a scratch repository, with a stub `gh` that serves review histories.
+# Makes no network or model calls. Exits non-zero when a case fails.
+
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+wf=$root/.github/workflows/ai-review.yml
+for c in git jq yq; do command -v "$c" >/dev/null || { echo "$c is required" >&2; exit 1; }; done
+
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/bin" "$t/repo" "$t/rt"
+
+step() {
+  yq -r ".jobs.review.steps[] | select(.name == \"$1\") | .run" "$wf" \
+    | sed -e 's/\${{ inputs.model }}/model/g' -e 's/\${{ inputs.ci-ref }}/ref/g'
+}
+step "Check earlier reviews" > "$t/history.sh"
+step "Assemble the review prompt" > "$t/assemble.sh"
+step "Post the review" > "$t/post.sh"
+for f in history assemble post; do [ -s "$t/$f.sh" ] || { echo "step $f not found in $wf" >&2; exit 1; }; done
+
+cat > "$t/bin/gh" <<'G'
+#!/bin/sh
+case "$1" in
+  api) cat "$FIXTURE" ;;
+  pr) while [ "$1" != --body-file ]; do shift; done; cp "$2" "$POSTED" ;;
+esac
+G
+chmod +x "$t/bin/gh"
+
+cd "$t/repo"
+git init -q
+git -c user.name=t -c user.email=t@t commit -q --allow-empty -m a; a=$(git rev-parse HEAD)
+git -c user.name=t -c user.email=t@t commit -q --allow-empty -m b; b=$(git rev-parse HEAD)
+git checkout -q -b rewritten "$a"
+git -c user.name=t -c user.email=t@t commit -q --allow-empty -m c; c=$(git rev-parse HEAD)
+git checkout -q --detach "$b"
+ln -s "$root" "$t/rt/ci"
+
+export PATH="$t/bin:$PATH" RUNNER_TEMP="$t/rt" FIXTURE="$t/reviews.json" POSTED="$t/posted.md" \
+  GITHUB_REPOSITORY=o/r PR_NUMBER=1 BASE_REF=main HEAD_REF=f HEAD_SHA=$b \
+  MAX_ROUNDS=$(yq -r '.jobs.review.env.MAX_ROUNDS' "$wf")
+
+bot() { jq -n --arg b "$1" '{user: {login: "github-actions[bot]"}, body: $b}'; }
+block() { bot "$(printf '## AI review\n\n<!-- ai-review-sha: %s -->\n[P1] bug in x\nREVIEW-VERDICT: BLOCK' "$1")"; }
+
+failed=0
+# expect NAME EXIT ROUND MODE [REVIEW_JSON...]; MODE is skip, full, rereview, or capped.
+expect() {
+  local name=$1 want_rc=$2 want_round=$3 want_mode=$4; shift 4
+  printf '%s' "$*" | jq -s '[.]' > "$FIXTURE"
+  local out=$t/out rc=0 mode round last_sha
+  : > "$out"; rm -f "$RUNNER_TEMP/prompt.md"
+  GITHUB_OUTPUT=$out bash -e "$t/history.sh" > "$t/log" 2>&1 || rc=$?
+  round=$(sed -n 's/^round=//p' "$out")
+  last_sha=$(sed -n 's/^last-sha=//p' "$out")
+  if grep -q '^reviewed=true' "$out"; then mode=skip
+  elif [ "$rc" -ne 0 ]; then mode=capped
+  else
+    LAST_SHA=$last_sha bash -e "$t/assemble.sh" > /dev/null
+    if grep -q '^## Re-review' "$RUNNER_TEMP/prompt.md"; then mode=rereview; else mode=full; fi
+  fi
+  if [ "$rc" = "$want_rc" ] && [ "$round" = "$want_round" ] && [ "$mode" = "$want_mode" ]; then
+    printf 'ok    %s\n' "$name"
+  else
+    printf 'FAIL  %s: got exit=%s round=%s mode=%s, want exit=%s round=%s mode=%s\n' \
+      "$name" "$rc" "$round" "$mode" "$want_rc" "$want_round" "$want_mode"
+    sed 's/^/      /' "$t/log"
+    failed=1
+  fi
+}
+check() { if eval "$2"; then printf 'ok    %s\n' "$1"; else printf 'FAIL  %s\n' "$1"; failed=1; fi; }
+
+expect "first review is full"                0 1 full
+expect "a pass is final"                     0 "" skip "$(bot $'## AI review\nREVIEW-VERDICT: PASS')"
+expect "a block is re-reviewed"              0 2 rereview "$(block "$a")"
+check  "re-review names the reviewed commit" "grep -q \"git diff $a..HEAD\" '$RUNNER_TEMP/prompt.md'"
+check  "re-review quotes the earlier finding" "sed -n '/<earlier-review>/,/<\/earlier-review>/p' '$RUNNER_TEMP/prompt.md' | grep -q 'bug in x'"
+check  "earlier verdict is not quoted"       "! sed -n '/<earlier-review>/,/<\/earlier-review>/p' '$RUNNER_TEMP/prompt.md' | grep -q REVIEW-VERDICT"
+check  "no placeholder is left"              "! grep -q @@ '$RUNNER_TEMP/prompt.md'"
+expect "a review without a commit is full"   0 2 full "$(bot $'## AI review\nREVIEW-VERDICT: BLOCK')"
+expect "a force push falls back to full"     0 2 full "$(block "$c")"
+expect "an unknown commit falls back to full" 0 2 full "$(block 1111111111111111111111111111111111111111)"
+expect "round 3 still runs"                  0 3 rereview "$(block "$a")" "$(block "$a")"
+expect "round cap stops the model"           1 "" capped "$(block "$a")" "$(block "$a")" "$(block "$a")"
+expect "an inconclusive round counts"        1 "" capped "$(block "$a")" "$(block "$a")" "$(bot '## AI review')"
+expect "a human comment is ignored"          0 1 full \
+  "$(jq -n '{user: {login: "alice"}, body: "## AI review\nREVIEW-VERDICT: PASS"}')"
+
+printf 'findings\nREVIEW-VERDICT: BLOCK\n' > "$RUNNER_TEMP/review.md"
+ROUND=1 bash -e "$t/post.sh"
+check  "the comment records the head commit" "grep -q '<!-- ai-review-sha: $b -->' '$POSTED'"
+expect "a posted comment round-trips"        0 2 rereview "$(bot "$(cat "$POSTED")")"
+
+exit "$failed"

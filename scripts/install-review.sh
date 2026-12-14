@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Install the AI review caller workflow in repositories.
 #
-# Usage: scripts/install-review.sh [--config-ref REF] [--ci-ref REF] [--update] owner/repo...
+# Usage: scripts/install-review.sh [--ci-ref REF] [--update] owner/repo...
 #
 # Writes .github/workflows/ai-review.yml on a branch and opens a pull request.
-# Both references name releases: --ci-ref is a tag in this repository (the
-# workflow the caller runs) and --config-ref is a tag in joaomj/pi-agent-config
-# (the guidelines it follows). The default `v1` is the floating major tag, so a
+# --ci-ref is a tag in this repository: the workflow the caller runs and the
+# review prompt it uses. The default `v1` is the floating major tag, so a
 # release reaches every caller without re-pinning.
 #
 # This script never writes repository secrets. Credentials are yours to add.
@@ -16,18 +15,16 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$here/lib.sh"
 
-config_ref=v0.7.2
 ci_ref=v1
 update=0
 repos=()
 
 usage() {
-  sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --config-ref) config_ref=${2:?--config-ref needs a value}; shift 2 ;;
     --ci-ref) ci_ref=${2:?--ci-ref needs a value}; shift 2 ;;
     --update) update=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -41,11 +38,10 @@ command -v gh >/dev/null || die "gh is not installed"
 command -v git >/dev/null || die "git is not installed"
 command -v jq >/dev/null || die "jq is not installed"
 
-# Both refs must exist, so a typo fails here instead of in nine workflows.
-resolve_commit joaomj/pi-agent-config "$config_ref" >/dev/null
+# The ref must exist, so a typo fails here instead of in nine workflows.
 resolve_commit joaomj/github-ci "$ci_ref" >/dev/null
 
-printf '== github-ci      %s\n== pi-agent-config %s\n' "$ci_ref" "$config_ref"
+printf '== github-ci %s\n' "$ci_ref"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -54,7 +50,7 @@ cat > "$body" <<'MD'
 Adds a pre-merge AI review for pull requests into the default branch.
 
 The workflow calls the shared review in `joaomj/github-ci`. It reviews the pull
-request with the `code-review` guidelines from `joaomj/pi-agent-config`, posts
+request with the review guidelines in `joaomj/github-ci`, posts
 the report as a review comment, and fails when the report contains a P0 or P1
 finding.
 
@@ -75,7 +71,6 @@ for repo in "${repos[@]}"; do
   sed -e "s|@@BASE_BRANCH@@|$base|g" \
     -e "s|@@CI_REF_AT@@|@$ci_ref|g" \
     -e "s|@@CI_REF@@|$ci_ref|g" \
-    -e "s|@@CONFIG_REF@@|$config_ref|g" \
     "$here/../caller/ai-review.yml" > "$caller"
   printf '%s\n' "$(open_pr "$repo" ai-review "Add the AI review workflow" "$body" \
     "Add the AI review workflow" \

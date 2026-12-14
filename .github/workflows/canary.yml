@@ -12,14 +12,10 @@ name: Canary
 on:
   workflow_dispatch:
     inputs:
-      config-ref:
-        description: Tag in joaomj/pi-agent-config supplying the guidelines.
-        type: string
-        default: v0.7.2
       model:
         description: Model id for the canary review.
         type: string
-        default: openrouter/openai/gpt-6.1-sol
+        default: openrouter/deepseek/deepseek-v4.1-flash-1214
       thinking:
         description: Thinking level passed to the model.
         type: string
@@ -56,16 +52,6 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/pi" @earendil-works/pi-coding-agent@1.4.0
           printf '%s\n' "$RUNNER_TEMP/pi/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - name: Fetch the review guidelines
-        env:
-          CONFIG_REF: ${{ inputs.config-ref }}
-        run: |
-          git -C "$RUNNER_TEMP" init --quiet config
-          git -C "$RUNNER_TEMP/config" remote add origin https://github.com/joaomj/pi-agent-config
-          git -C "$RUNNER_TEMP/config" fetch --quiet --depth 1 origin "$CONFIG_REF" \
-            || { echo "::error::Cannot fetch $CONFIG_REF from joaomj/pi-agent-config."; exit 1; }
-          git -C "$RUNNER_TEMP/config" checkout --quiet FETCH_HEAD
-
       - name: Assemble the canary prompt
         run: |
           {
@@ -74,7 +60,7 @@ jobs:
             printf 'Review the most recent commit only: run `git show HEAD`. Keep the report short.\n\n'
             cat review/prelude.md
             printf '\n'
-            cat "$RUNNER_TEMP/config/prompts/code-review.md"
+            cat review/guidelines.md
             printf '\n'
             cat review/verdict.md
           } > "$RUNNER_TEMP/prompt.md"
@@ -86,8 +72,7 @@ jobs:
           cat > "$HOME/.pi/agent/settings.json" <<JSON
           {
             "defaultProjectTrust": "never",
-            "enableInstallTelemetry": false,
-            "skills": ["$RUNNER_TEMP/config/skills"]
+            "enableInstallTelemetry": false
           }
           JSON
 

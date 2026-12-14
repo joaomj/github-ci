@@ -15,6 +15,8 @@ tag, and every caller can move to it with one command.
 |---|---|
 | `.github/workflows/ai-review.yml` | Reusable review workflow called by every repository |
 | `review/prelude.md` | CI-only constraints prepended to the guidelines |
+| `review/guidelines.md` | What the review checks, how it ranks findings, and the report format |
+| `review/rereview.md` | Scope for a review after a block: earlier findings and new commits only |
 | `review/verdict.md` | The `REVIEW-VERDICT` protocol appended to the guidelines |
 | `caller/ai-review.yml` | Template for the caller file installed per repository |
 | `templates/` | Pull request and issue templates installed per repository |
@@ -22,16 +24,17 @@ tag, and every caller can move to it with one command.
 | `scripts/install-review.sh` | Writes the caller file into repositories |
 | `scripts/apply-baseline.sh` | Repository settings, CodeQL, templates, ruleset |
 | `scripts/release.sh` | Cuts a release tag |
+| `scripts/test-review-steps.sh` | Tests the review workflow's shell steps offline |
 
 ## How a review runs
 
 1. A pull request opens against the default branch, and the caller workflow
    starts the reusable workflow at the tag the caller pins.
 2. The job installs [Pi](https://pi.dev) and Node on a fresh `ubuntu-latest`
-   runner, then fetches this repository at `ci-ref` and
-   [pi-agent-config](https://github.com/joaomj/pi-agent-config) at `config-ref`.
-3. It assembles one prompt: a scope header, `review/prelude.md`, the
-   `code-review` guidelines, then `review/verdict.md`.
+   runner, then fetches this repository at `ci-ref`.
+3. It assembles one prompt: a scope header, `review/prelude.md`,
+   `review/guidelines.md`, then `review/verdict.md`. A re-review after a block
+   adds `review/rereview.md` and the earlier review before the verdict text.
 4. Pi reviews the checkout with two tools, `read` and `bash`, and writes the
    report to stdout.
 5. The report is posted as a pull-request review comment by the job's own token.
@@ -39,9 +42,25 @@ tag, and every caller can move to it with one command.
    fails the job; a missing verdict fails it too, because an inconclusive review
    must not read as approval.
 
-Each pull request gets one review. Later pushes still run the job, so a
-required check reports, but the job finds the earlier `## AI review` comment
-and ends green without calling the model.
+A pull request passes review once. A push after a `PASS` still runs the job,
+so a required check reports, but the job finds the passing `## AI review`
+comment and ends green without calling the model. Code pushed after a `PASS`
+is not reviewed.
+
+After a `BLOCK` or a review without a verdict, every push is reviewed again,
+so a block cannot be cleared by pushing past it. Re-reviews converge instead of
+looping between an agent author and the reviewer:
+
+- **Only what changed.** Each review comment records the commit it reviewed.
+  A re-review checks whether the earlier P0 and P1 findings are fixed and
+  reviews only the commits added since. It cannot raise a new finding in code
+  the earlier round already saw. After a force push that drops the reviewed
+  commit, the next round is a full review.
+- **Bug classes.** A finding that is a pattern lists every instance, so one
+  fix round covers them all.
+- **A cap of 3 rounds.** After 3 AI reviews without a pass, the job fails
+  without calling the model. A person decides: fix it, close it, or merge with
+  the admin bypass. `MAX_ROUNDS` in the workflow sets the cap.
 
 Nothing is hosted. Each review is one job in the repository being reviewed, so
 there is no server, no queue, and no long-lived agent process.
@@ -50,10 +69,9 @@ there is no server, no queue, and no long-lived agent process.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `ci-ref` | required | Tag in this repository supplying the workflow, prelude, and verdict text |
-| `config-ref` | `v0.7.2` | Tag in `pi-agent-config` supplying the guidelines and skills |
-| `guidelines` | `prompts/code-review.md` | Guideline file inside `config-ref` |
-| `model` | `openrouter/openai/gpt-6.1-sol` | Reviewer model |
+| `ci-ref` | required | Tag in this repository supplying the workflow and the review prompt |
+| `config-ref` | `''` | Ignored; accepted so callers installed with it keep working |
+| `model` | `openrouter/deepseek/deepseek-v4.1-flash-1214` | Reviewer model |
 | `thinking` | `medium` | Thinking level, clamped to what the model supports |
 
 ### Credentials
@@ -69,7 +87,7 @@ The review step, where the agent runs commands, has no token in its environment.
 
 ```bash
 # 1. install the caller on a branch and open a pull request
-scripts/install-review.sh --config-ref v0.7.2 joaomj/example-repo
+scripts/install-review.sh joaomj/example-repo
 
 # 2. give the job its credential
 gh secret set LLM_API_KEY --repo joaomj/example-repo
@@ -77,7 +95,7 @@ gh secret set LLM_API_KEY --repo joaomj/example-repo
 # 3. after the caller merges, require the check (see Baseline policy)
 ```
 
-`install-review.sh` validates both tags before touching anything, so a typo
+`install-review.sh` validates the tag before touching anything, so a typo
 fails once, not in nine workflows. It never writes repository secrets — that
 stays an explicit step. Re-running it with `--update` rewrites the branch it
 created earlier.
@@ -114,8 +132,7 @@ Nothing is pushed into the repositories. Each one holds a caller naming
 
 1. A pull request opens, and GitHub resolves `v1` to its current commit and runs
    that workflow version.
-2. The job fetches `github-ci` at `ci-ref` (`v1`) for the prelude and verdict
-   text.
+2. The job fetches `github-ci` at `ci-ref` (`v1`) for the review prompt.
 
 Updates are therefore lazy and per-event: a release takes effect on each
 repository's next pull request, a run already in flight keeps the code it
@@ -191,7 +208,8 @@ Two limits are worth knowing:
 | Task | Command |
 |---|---|
 | Change the reviewer model or thinking level | edit `.github/workflows/ai-review.yml`, run `scripts/release.sh vX.Y.Z` |
-| Change the review guidelines | edit `prompts/code-review.md` in `pi-agent-config`, release it, then pass `--config-ref` to the next release here |
+| Change the review guidelines | edit `review/guidelines.md`, run `scripts/release.sh vX.Y.Z` |
+| Change the re-review round cap | edit `MAX_ROUNDS` in `.github/workflows/ai-review.yml`, run `scripts/release.sh vX.Y.Z` |
 | Run the canary by hand | `gh workflow run canary.yml --ref v1` |
 | Move `v1` back to an older release | the rollback commands above |
 | Pause reviews in one repository | `gh workflow disable "AI review" --repo joaomj/<repo>` |
@@ -221,7 +239,13 @@ the previous version tag; the next pull request in each repository uses it.
 
 **The job fails with "The review did not end with a REVIEW-VERDICT line".**
 The model omitted the protocol line. Re-run the job; if it repeats, tighten
-`review/verdict.md` rather than letting an inconclusive report pass.
+`review/verdict.md` rather than letting an inconclusive report pass. The posted
+inconclusive review counts as one of the 3 rounds.
+
+**The job fails with "3 AI reviews without a pass".** The pull request hit the
+round cap, and the job stops calling the model. Read the last review and decide:
+fix the findings and merge with `gh pr merge --admin`, close the pull request,
+or open a fresh one if the approach changed.
 
 **A merge is blocked with "base branch policy prohibits the merge".** A required
 check is pending or failing. `gh pr checks` shows which. A repository admin can
@@ -239,12 +263,21 @@ for an outside contributor.
   Actions minutes on private repositories (public repositories are free).
 - The reviewer sees the diff and the repository at the pull request head, not
   the runtime behavior of the change.
+- A re-review sees only the commits added since the blocked review, so a defect
+  the first round missed in older code stays missed.
 - This repository is scanned with CodeQL default setup for the `actions`
   language. Its own ruleset gains the CodeQL gate once a first analysis exists.
 
 ## Development
 
 ```bash
-bash -n scripts/lib.sh scripts/install-review.sh scripts/apply-baseline.sh scripts/release.sh
+bash -n scripts/*.sh
+actionlint
+scripts/test-review-steps.sh
 scripts/apply-baseline.sh --dry-run joaomj/<repo>
 ```
+
+`scripts/test-review-steps.sh` runs the review workflow's history, prompt, and
+post steps against a scratch repository and a stubbed `gh`, covering the skip
+after a pass, the re-review scope, the force-push fallback, and the round cap.
+It needs `git`, `jq`, and `yq`, and makes no network or model calls.
