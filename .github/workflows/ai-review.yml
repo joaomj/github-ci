@@ -61,24 +61,41 @@ jobs:
       BASE_REF: ${{ github.event.pull_request.base.ref }}
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      MAX_ROUNDS: 3
     steps:
       # A pull request passes review once: a push after a PASS ends the job green
       # without spending a model call. After a BLOCK or an inconclusive review,
-      # every push is reviewed again, so a block cannot be pushed past.
-      - name: Check for an earlier passing review
+      # every push is reviewed again, so a block cannot be pushed past. Rounds
+      # are capped so an agent author and the reviewer cannot loop: after the
+      # cap, the job fails without a model call and a person decides.
+      - name: Check earlier reviews
         id: prior
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          last=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
-            | jq -r 'add | map(select(.user.login == "github-actions[bot]" and (.body | startswith("## AI review")))) | last | .body // ""')
-          verdict=$(printf '%s\n' "$last" | grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' | tail -1 | grep -Eo 'BLOCK|PASS' || true)
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
+            | jq 'add | map(select(.user.login == "github-actions[bot]" and (.body | startswith("## AI review")))) | map(.body)' \
+            > "$RUNNER_TEMP/reviews.json"
+          rounds=$(jq length "$RUNNER_TEMP/reviews.json")
+          jq -r 'last // ""' "$RUNNER_TEMP/reviews.json" > "$RUNNER_TEMP/last-review.md"
+          verdict=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$RUNNER_TEMP/last-review.md" | tail -1 | grep -Eo 'BLOCK|PASS' || true)
           if [ "$verdict" = PASS ]; then
             echo "This pull request already passed AI review. Skipping."
             echo "reviewed=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "$last" ]; then
+            exit 0
+          fi
+          if [ "$rounds" -ge "$MAX_ROUNDS" ]; then
+            echo "::error::$rounds AI reviews without a pass. A person must decide: fix it, close it, or merge with the admin bypass."
+            exit 1
+          fi
+          if [ "$rounds" -gt 0 ]; then
             echo "The last AI review ended in ${verdict:-no verdict}. Reviewing again."
           fi
+          last_sha=$(grep -Eo '<!-- ai-review-sha: [0-9a-f]{40} -->' "$RUNNER_TEMP/last-review.md" | head -1 | grep -Eo '[0-9a-f]{40}' || true)
+          {
+            echo "round=$((rounds + 1))"
+            echo "last-sha=$last_sha"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Check out the pull request
         if: steps.prior.outputs.reviewed != 'true'
@@ -110,9 +127,19 @@ jobs:
             || { echo "::error::Cannot fetch $CI_REF from joaomj/github-ci."; exit 1; }
           git -C "$RUNNER_TEMP/ci" checkout --quiet FETCH_HEAD
 
+      # A re-review checks the earlier P0 and P1 findings and the commits added
+      # since, not the whole pull request again. A rewritten history, where the
+      # reviewed commit is no longer an ancestor, gets a full review.
       - name: Assemble the review prompt
         if: steps.prior.outputs.reviewed != 'true'
+        env:
+          LAST_SHA: ${{ steps.prior.outputs.last-sha }}
         run: |
+          rereview=false
+          if [ -n "$LAST_SHA" ] && git merge-base --is-ancestor "$LAST_SHA" HEAD 2>/dev/null; then
+            rereview=true
+          fi
+          echo "Re-review of the changes since ${LAST_SHA:-none}: $rereview"
           {
             printf 'Automated pre-merge review. Repository %s, pull request #%s, `%s` into `%s` at %s.\n\n' \
               "$GITHUB_REPOSITORY" "$PR_NUMBER" "$HEAD_REF" "$BASE_REF" "$HEAD_SHA"
@@ -121,6 +148,12 @@ jobs:
             printf '\n'
             cat "$RUNNER_TEMP/ci/review/guidelines.md"
             printf '\n'
+            if [ "$rereview" = true ]; then
+              sed "s/@@REVIEWED_SHA@@/$LAST_SHA/g" "$RUNNER_TEMP/ci/review/rereview.md"
+              printf '<earlier-review>\n'
+              grep -Ev 'REVIEW-VERDICT|<!-- ai-review-sha' "$RUNNER_TEMP/last-review.md" || true
+              printf '</earlier-review>\n\n'
+            fi
             cat "$RUNNER_TEMP/ci/review/verdict.md"
           } > "$RUNNER_TEMP/prompt.md"
           wc -c "$RUNNER_TEMP/prompt.md"
@@ -150,10 +183,13 @@ jobs:
         if: steps.prior.outputs.reviewed != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ROUND: ${{ steps.prior.outputs.round }}
         run: |
           {
             printf '## AI review\n\n'
-            printf '<sub>Model `%s`, review prompt `%s`.</sub>\n\n' "${{ inputs.model }}" "${{ inputs.ci-ref }}"
+            printf '<!-- ai-review-sha: %s -->\n' "$HEAD_SHA"
+            printf '<sub>Round %s of %s at `%s`. Model `%s`, review prompt `%s`.</sub>\n\n' \
+              "$ROUND" "$MAX_ROUNDS" "${HEAD_SHA:0:7}" "${{ inputs.model }}" "${{ inputs.ci-ref }}"
             cat "$RUNNER_TEMP/review.md"
           } > "$RUNNER_TEMP/comment.md"
           gh pr review "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --comment --body-file "$RUNNER_TEMP/comment.md"
@@ -165,7 +201,7 @@ jobs:
           case "$verdict" in
             PASS) echo "Review passed." ;;
             BLOCK)
-              echo "::error::The review reports P0 or P1 findings. Fix them and push; the next push is reviewed again."
+              echo "::error::The review reports P0 or P1 findings. Fix them and push; the next push is reviewed again, up to $MAX_ROUNDS rounds."
               exit 1 ;;
             *)
               echo "::error::The review did not end with a REVIEW-VERDICT line. Treating it as inconclusive."

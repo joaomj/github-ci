@@ -16,6 +16,7 @@ tag, and every caller can move to it with one command.
 | `.github/workflows/ai-review.yml` | Reusable review workflow called by every repository |
 | `review/prelude.md` | CI-only constraints prepended to the guidelines |
 | `review/guidelines.md` | What the review checks, how it ranks findings, and the report format |
+| `review/rereview.md` | Scope for a review after a block: earlier findings and new commits only |
 | `review/verdict.md` | The `REVIEW-VERDICT` protocol appended to the guidelines |
 | `caller/ai-review.yml` | Template for the caller file installed per repository |
 | `templates/` | Pull request and issue templates installed per repository |
@@ -41,9 +42,23 @@ tag, and every caller can move to it with one command.
 
 A pull request passes review once. A push after a `PASS` still runs the job,
 so a required check reports, but the job finds the passing `## AI review`
-comment and ends green without calling the model. After a `BLOCK` or a review
-without a verdict, every push is reviewed again, so a block cannot be cleared
-by pushing past it. Code pushed after a `PASS` is not reviewed.
+comment and ends green without calling the model. Code pushed after a `PASS`
+is not reviewed.
+
+After a `BLOCK` or a review without a verdict, every push is reviewed again,
+so a block cannot be cleared by pushing past it. Re-reviews converge instead of
+looping between an agent author and the reviewer:
+
+- **Only what changed.** Each review comment records the commit it reviewed.
+  A re-review checks whether the earlier P0 and P1 findings are fixed and
+  reviews only the commits added since. It cannot raise a new finding in code
+  the earlier round already saw. After a force push that drops the reviewed
+  commit, the next round is a full review.
+- **Bug classes.** A finding that is a pattern lists every instance, so one
+  fix round covers them all.
+- **A cap of 3 rounds.** After 3 AI reviews without a pass, the job fails
+  without calling the model. A person decides: fix it, close it, or merge with
+  the admin bypass. `MAX_ROUNDS` in the workflow sets the cap.
 
 Nothing is hosted. Each review is one job in the repository being reviewed, so
 there is no server, no queue, and no long-lived agent process.

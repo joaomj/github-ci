@@ -64,7 +64,8 @@ Order findings by priority, then impact. Merge duplicate symptoms of one cause;
 a defect found in several passes is one finding. For each finding, give:
 
 - `[P0/P1/P2/P3]` and a short title naming the defect
-- The file and line range, or the symbol
+- The file and line range, or the symbol; when the defect is a pattern, name
+  the class and list every instance in the diff, so one fix covers them all
 - Current behavior, a realistic trigger, and the user or operational impact
 - Evidence: the command and its output, or the source trace; say which
 - A concise correction, not an implementation plan
