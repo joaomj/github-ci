@@ -8,29 +8,25 @@ name: AI review
 #       uses: joaomj/github-ci/.github/workflows/ai-review.yml@<commit>
 #       with:
 #         ci-ref: <commit>
-#         config-ref: <commit>
 #       secrets:
 #         LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
 #
-# `scripts/install-review.sh` writes that caller and pins both commits.
-# The guidelines come from joaomj/pi-agent-config, so the review follows the
-# same instructions you use locally.
+# `scripts/install-review.sh` writes that caller. The prelude, guidelines, and
+# verdict text all come from this repository at `ci-ref`.
 
 on:
   workflow_call:
     inputs:
       ci-ref:
-        description: Commit in this repository that supplies prelude and verdict text.
+        description: Commit in this repository that supplies the review prompt.
         type: string
         required: true
+      # Ignored. Callers installed before the guidelines moved here still pass
+      # it, and a reusable workflow rejects an undeclared input.
       config-ref:
-        description: Commit or tag in joaomj/pi-agent-config that supplies the guidelines.
+        description: Ignored; kept so existing callers keep working.
         type: string
-        default: v0.7.2
-      guidelines:
-        description: Guideline file, relative to config-ref.
-        type: string
-        default: prompts/code-review.md
+        default: ''
       model:
         description: Model id for the review.
         type: string
@@ -66,19 +62,22 @@ jobs:
       HEAD_REF: ${{ github.event.pull_request.head.ref }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      # One review per pull request: a later push finds the earlier review and
-      # ends the job green without spending a model call.
-      - name: Check for an earlier review
+      # A pull request passes review once: a push after a PASS ends the job green
+      # without spending a model call. After a BLOCK or an inconclusive review,
+      # every push is reviewed again, so a block cannot be pushed past.
+      - name: Check for an earlier passing review
         id: prior
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
-            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("## AI review")))] | length' \
-            | awk '{ n += $1 } END { print n + 0 }')
-          if [ "$count" -gt 0 ]; then
-            echo "This pull request already has an AI review. Skipping."
+          last=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" \
+            | jq -r 'add | map(select(.user.login == "github-actions[bot]" and (.body | startswith("## AI review")))) | last | .body // ""')
+          verdict=$(printf '%s\n' "$last" | grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' | tail -1 | grep -Eo 'BLOCK|PASS' || true)
+          if [ "$verdict" = PASS ]; then
+            echo "This pull request already passed AI review. Skipping."
             echo "reviewed=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$last" ]; then
+            echo "The last AI review ended in ${verdict:-no verdict}. Reviewing again."
           fi
 
       - name: Check out the pull request
@@ -111,21 +110,8 @@ jobs:
             || { echo "::error::Cannot fetch $CI_REF from joaomj/github-ci."; exit 1; }
           git -C "$RUNNER_TEMP/ci" checkout --quiet FETCH_HEAD
 
-      - name: Fetch the review guidelines
-        if: steps.prior.outputs.reviewed != 'true'
-        env:
-          CONFIG_REF: ${{ inputs.config-ref }}
-        run: |
-          git -C "$RUNNER_TEMP" init --quiet config
-          git -C "$RUNNER_TEMP/config" remote add origin https://github.com/joaomj/pi-agent-config
-          git -C "$RUNNER_TEMP/config" fetch --quiet --depth 1 origin "$CONFIG_REF" \
-            || { echo "::error::Cannot fetch $CONFIG_REF from joaomj/pi-agent-config."; exit 1; }
-          git -C "$RUNNER_TEMP/config" checkout --quiet FETCH_HEAD
-
       - name: Assemble the review prompt
         if: steps.prior.outputs.reviewed != 'true'
-        env:
-          GUIDELINES: ${{ inputs.guidelines }}
         run: |
           {
             printf 'Automated pre-merge review. Repository %s, pull request #%s, `%s` into `%s` at %s.\n\n' \
@@ -133,7 +119,7 @@ jobs:
             printf 'The working directory holds the pull request head with full history; the base branch is `origin/%s`.\n\n' "$BASE_REF"
             cat "$RUNNER_TEMP/ci/review/prelude.md"
             printf '\n'
-            cat "$RUNNER_TEMP/config/$GUIDELINES"
+            cat "$RUNNER_TEMP/ci/review/guidelines.md"
             printf '\n'
             cat "$RUNNER_TEMP/ci/review/verdict.md"
           } > "$RUNNER_TEMP/prompt.md"
@@ -146,8 +132,7 @@ jobs:
           cat > "$HOME/.pi/agent/settings.json" <<JSON
           {
             "defaultProjectTrust": "never",
-            "enableInstallTelemetry": false,
-            "skills": ["$RUNNER_TEMP/config/skills"]
+            "enableInstallTelemetry": false
           }
           JSON
 
@@ -168,7 +153,7 @@ jobs:
         run: |
           {
             printf '## AI review\n\n'
-            printf '<sub>Model `%s`, guidelines `%s`.</sub>\n\n' "${{ inputs.model }}" "${{ inputs.guidelines }}"
+            printf '<sub>Model `%s`, review prompt `%s`.</sub>\n\n' "${{ inputs.model }}" "${{ inputs.ci-ref }}"
             cat "$RUNNER_TEMP/review.md"
           } > "$RUNNER_TEMP/comment.md"
           gh pr review "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --comment --body-file "$RUNNER_TEMP/comment.md"
@@ -180,7 +165,7 @@ jobs:
           case "$verdict" in
             PASS) echo "Review passed." ;;
             BLOCK)
-              echo "::error::The review reports P0 or P1 findings. Fix them, then push again."
+              echo "::error::The review reports P0 or P1 findings. Fix them and push; the next push is reviewed again."
               exit 1 ;;
             *)
               echo "::error::The review did not end with a REVIEW-VERDICT line. Treating it as inconclusive."
