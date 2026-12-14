@@ -88,6 +88,8 @@ check  "no placeholder is left"              "! grep -q @@ '$RUNNER_TEMP/prompt.
 expect "a review without a commit is full"   0 2 full "$(bot $'## AI review\nREVIEW-VERDICT: BLOCK')"
 expect "a force push falls back to full"     0 2 full "$(block "$c")"
 expect "an unknown commit falls back to full" 0 2 full "$(block 1111111111111111111111111111111111111111)"
+expect "the latest pass decides"             0 "" skip "$(block "$a")" "$(bot $'## AI review\nREVIEW-VERDICT: PASS')"
+expect "the latest reviewed commit is used"  0 3 rereview "$(block "$c")" "$(block "$a")"
 expect "round 3 still runs"                  0 3 rereview "$(block "$a")" "$(block "$a")"
 expect "round cap stops the model"           1 "" capped "$(block "$a")" "$(block "$a")" "$(block "$a")"
 expect "an inconclusive round counts"        1 "" capped "$(block "$a")" "$(block "$a")" "$(bot '## AI review')"
