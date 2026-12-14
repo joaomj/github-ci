@@ -5,6 +5,7 @@
 #
 # Extracts the history, prompt, and post steps from ai-review.yml and runs them
 # against a scratch repository, with a stub `gh` that serves review histories.
+# Runs review.sh with a stub `pi` to check the verdict it writes or derives.
 # Makes no network or model calls. Exits non-zero when a case fails.
 
 set -euo pipefail
@@ -100,5 +101,37 @@ printf 'findings\nREVIEW-VERDICT: BLOCK\n' > "$RUNNER_TEMP/review.md"
 ROUND=1 bash -e "$t/post.sh"
 check  "the comment records the head commit" "grep -q '<!-- ai-review-sha: $b -->' '$POSTED'"
 expect "a posted comment round-trips"        0 2 rereview "$(bot "$(cat "$POSTED")")"
+
+
+# review.sh: the verdict line, written or derived from the findings.
+cat > "$t/bin/pi" <<'P'
+#!/bin/sh
+cat "$PI_FIXTURE"
+P
+chmod +x "$t/bin/pi"
+printf 'prompt\n' > "$t/prompt.md"
+# verdict NAME WANT REPORT; WANT is PASS, BLOCK, or none.
+verdict() {
+  printf '%s\n' "$3" > "$t/fixture.md"
+  PI_FIXTURE=$t/fixture.md PROMPT=$t/prompt.md OUT=$t/report.md MODEL=m THINKING=t LLM_API_KEY=k \
+    bash "$root/scripts/review.sh" > /dev/null 2>&1
+  local got
+  got=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$t/report.md" | tail -1 | grep -Eo 'BLOCK|PASS' || echo none)
+  check "$1" "[ '$got' = '$2' ]"
+}
+verdict "clean report without a line passes (real)" PASS "$(cat <<'R'
+No actionable P0–P3 findings identified.
+
+### Coverage note
+Reviewed the full PR diff (`git diff origin/main...HEAD`), which changes only the package version from `1.0.2` to `1.1.0` in `package.json` and the two root version fields of `package-lock.json`. Verified consistency between manifest and lockfile, checked the release workflow's version-match requirements (`package.json`, lockfile top-level, and `packages[""]`), confirmed the version bump matches the repository's prior release-commit pattern, and inspected recent history to confirm a minor bump is consistent with the new feature and fixes already on `main`. No dependency, code, configuration, or test changes are present in this diff. Verification gaps: did not run `npm ci`, the test suite, or the release workflow, as this review was read-only and the change is metadata-only.
+R
+)"
+verdict "a P1 without a line blocks"          BLOCK $'## Findings\n### [P1] Data loss\nbody'
+verdict "only P2 and P3 without a line pass"  PASS  $'### [P2] Slow\n### [P3] Typo'
+verdict "a hyphenated clean sentence passes"  PASS  'No actionable P0-P3 findings identified.'
+verdict "an unclear report stays without one" none  'I looked around and it seems fine.'
+verdict "a written BLOCK wins"                BLOCK $'No actionable P0–P3 findings identified.\nREVIEW-VERDICT: BLOCK'
+verdict "a written PASS wins"                 PASS  $'### [P1] x\nREVIEW-VERDICT: PASS'
+check  "a written verdict is not appended to" "[ \"$(grep -c REVIEW-VERDICT "$t/report.md")\" = 1 ]"
 
 exit "$failed"

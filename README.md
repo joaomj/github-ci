@@ -238,8 +238,12 @@ release the next patch version.
 the previous version tag; the next pull request in each repository uses it.
 
 **The job fails with "The review did not end with a REVIEW-VERDICT line".**
-The model omitted the protocol line. Re-run the job; if it repeats, tighten
-`review/verdict.md` rather than letting an inconclusive report pass. The posted
+The model omitted the protocol line, and `scripts/review.sh` could not derive
+one: the report had no `[P0]`–`[P3]` tag and no "No actionable P0–P3 findings
+identified." sentence. A missing line is derived when it can be: a `[P0]` or
+`[P1]` tag blocks, and the clean sentence or only `[P2]` and `[P3]` tags pass;
+the comment says when a verdict was derived. Re-run the job; if it repeats,
+tighten `review/verdict.md` rather than letting an inconclusive report pass. The posted
 inconclusive review counts as one of the 3 rounds.
 
 **The job fails with "3 AI reviews without a pass".** The pull request hit the
