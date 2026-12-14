@@ -19,7 +19,7 @@ on:
       model:
         description: Model id for the canary review.
         type: string
-        default: openrouter/openai/gpt-6.1-sol
+        default: openrouter/deepseek/deepseek-v4.1-flash-1214
       thinking:
         description: Thinking level passed to the model.
         type: string

@@ -53,7 +53,7 @@ there is no server, no queue, and no long-lived agent process.
 | `ci-ref` | required | Tag in this repository supplying the workflow, prelude, and verdict text |
 | `config-ref` | `v0.7.2` | Tag in `pi-agent-config` supplying the guidelines and skills |
 | `guidelines` | `prompts/code-review.md` | Guideline file inside `config-ref` |
-| `model` | `openrouter/openai/gpt-6.1-sol` | Reviewer model |
+| `model` | `openrouter/deepseek/deepseek-v4.1-flash-1214` | Reviewer model |
 | `thinking` | `medium` | Thinking level, clamped to what the model supports |
 
 ### Credentials
