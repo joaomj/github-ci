@@ -3,6 +3,7 @@
 Shared GitHub automation for my repositories:
 
 - an AI code review on every pull request opened against the default branch;
+- an AI review of everything a release will ship, before the release exists;
 - a baseline branch policy applied to each repository.
 
 A repository holds one small caller file naming a workflow here, pinned to a
@@ -14,6 +15,7 @@ tag, and every caller can move to it with one command.
 | Path | What it is |
 |---|---|
 | `.github/workflows/ai-review.yml` | Reusable review workflow called by every repository |
+| `.github/workflows/release-review.yml` | Reusable pre-release review, dispatched by a repository's release script |
 | `review/prelude.md` | CI-only constraints prepended to the guidelines |
 | `review/guidelines.md` | What the review checks, how it ranks findings, and the report format |
 | `review/rereview.md` | Scope for a review after a block: earlier findings and new commits only |
@@ -82,6 +84,58 @@ and the same secret name still works.
 
 The write-scoped `GITHUB_TOKEN` reaches only the step that posts the comment.
 The review step, where the agent runs commands, has no token in its environment.
+
+## Release review
+
+A pull request review sees one change. A release ships every change since the
+previous release together, including code pushed after a pull request passed,
+merges through the admin bypass, and changes that only break in combination.
+`release-review.yml` reviews that whole range before the release exists:
+
+1. The repository's release script dispatches its caller with the commit to
+   release, and waits for the run.
+2. The job reviews `git diff <previous vX.Y.Z tag>..<commit>` with the same
+   prelude, guidelines, verdict text, and model as a pull request review.
+3. The report goes to the run's job summary. A `BLOCK` or a missing verdict
+   fails the run, and the release script stops before it commits, tags, or
+   publishes anything.
+
+A blocked release is fixed with new commits and a new release attempt, so the
+pull-request round cap does not apply. Pass `base` to review from a tag other
+than the newest one reachable from the commit.
+
+The gate runs before the tag because a tag can already be the release: a
+package installed from a Git tag is out once the tag is pushed. It runs in
+Actions rather than locally so it uses the repository's `LLM_API_KEY`, and the
+release script keeps signing the commit and tag with your key.
+
+The caller, in the repository being released:
+
+```yaml
+name: Release review
+
+on:
+  workflow_dispatch:
+    inputs:
+      head:
+        description: Commit to release
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-review:
+    uses: joaomj/github-ci/.github/workflows/release-review.yml@v1
+    with:
+      ci-ref: v1
+      head: ${{ inputs.head }}
+    secrets:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+```
+
+`joaomj/pi-agent-config` uses it from `scripts/release.sh`.
 
 ## Install a review in a repository
 
@@ -211,6 +265,7 @@ Two limits are worth knowing:
 | Change the review guidelines | edit `review/guidelines.md`, run `scripts/release.sh vX.Y.Z` |
 | Change the re-review round cap | edit `MAX_ROUNDS` in `.github/workflows/ai-review.yml`, run `scripts/release.sh vX.Y.Z` |
 | Run the canary by hand | `gh workflow run canary.yml --ref v1` |
+| Run a release review by hand | `gh workflow run release-review.yml --repo joaomj/<repo> -f head=<sha>` |
 | Move `v1` back to an older release | the rollback commands above |
 | Pause reviews in one repository | `gh workflow disable "AI review" --repo joaomj/<repo>` |
 | Resume reviews | `gh workflow enable "AI review" --repo joaomj/<repo>` |
@@ -254,6 +309,11 @@ or open a fresh one if the approach changed.
 **A merge is blocked with "base branch policy prohibits the merge".** A required
 check is pending or failing. `gh pr checks` shows which. A repository admin can
 merge anyway with `gh pr merge --admin`.
+
+**A release stops with "the release review blocked".** Open the run the
+message names; the job summary holds the report. Fix the findings through a
+pull request, then release again. A repository admin who accepts the findings
+can release without the gate; see that repository's release script.
 
 **Fork pull requests never run.** The job skips them: GitHub does not give fork
 pull requests the secret, and running without it would fail the required check

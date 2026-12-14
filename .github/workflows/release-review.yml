@@ -1,0 +1,162 @@
+name: Release review
+
+# Reusable review of everything a release will ship, run before the release
+# exists. A repository installs a caller that its release script dispatches:
+#
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         head: { description: Commit to release, type: string, required: true }
+#   jobs:
+#     release-review:
+#       uses: joaomj/github-ci/.github/workflows/release-review.yml@v1
+#       with:
+#         ci-ref: v1
+#         head: ${{ inputs.head }}
+#       secrets:
+#         LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+#
+# It reviews `git diff <previous tag>..<head>` with the same prompt as a pull
+# request review, writes the report to the job summary, and fails on a BLOCK
+# verdict or a missing one. A blocked release is fixed with new commits and a
+# new run, so there are no re-review rounds.
+
+on:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: Commit in this repository that supplies the review prompt.
+        type: string
+        required: true
+      head:
+        description: Commit to release.
+        type: string
+        required: true
+      base:
+        description: Previous release; defaults to the newest vX.Y.Z tag reachable from head.
+        type: string
+        default: ''
+      model:
+        description: Model id for the review.
+        type: string
+        default: openrouter/deepseek/deepseek-v4.1-flash-1214
+      thinking:
+        description: Thinking level passed to the model.
+        type: string
+        default: medium
+    secrets:
+      LLM_API_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: review
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PI_TELEMETRY: '0'
+      PI_SKIP_VERSION_CHECK: '1'
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.head }}
+          fetch-depth: 0
+
+      - name: Find the previous release
+        id: range
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          base=${BASE:-$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)}
+          [ -n "$base" ] || { echo "::error::No vX.Y.Z tag is reachable from HEAD. Pass base."; exit 1; }
+          git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
+            || { echo "::error::Base $base is not a commit in this repository."; exit 1; }
+          if [ "$(git rev-parse "$base^{commit}")" = "$(git rev-parse HEAD)" ]; then
+            echo "::error::HEAD is $base itself, so there is nothing to release."
+            exit 1
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "Reviewing $base..$(git rev-parse --short HEAD):"
+          git diff --shortstat "$base" HEAD
+
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+
+      - name: Install Pi
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pi" @earendil-works/pi-coding-agent@1.4.0
+          printf '%s\n' "$RUNNER_TEMP/pi/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Fetch this repository
+        env:
+          CI_REF: ${{ inputs.ci-ref }}
+        run: |
+          git -C "$RUNNER_TEMP" init --quiet ci
+          git -C "$RUNNER_TEMP/ci" remote add origin https://github.com/joaomj/github-ci
+          git -C "$RUNNER_TEMP/ci" fetch --quiet --depth 1 origin "$CI_REF" \
+            || { echo "::error::Cannot fetch $CI_REF from joaomj/github-ci."; exit 1; }
+          git -C "$RUNNER_TEMP/ci" checkout --quiet FETCH_HEAD
+
+      - name: Assemble the review prompt
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+        run: |
+          {
+            printf 'Automated pre-release review. Repository %s, release candidate %s, previous release `%s`.\n\n' \
+              "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" "$BASE"
+            printf 'The working directory holds the release candidate with full history. Review `git diff %s..HEAD`: every change since the previous release, which reaches users together. Where the guidelines say pull request, read release.\n\n' "$BASE"
+            cat "$RUNNER_TEMP/ci/review/prelude.md"
+            printf '\n'
+            cat "$RUNNER_TEMP/ci/review/guidelines.md"
+            printf '\n'
+            cat "$RUNNER_TEMP/ci/review/verdict.md"
+          } > "$RUNNER_TEMP/prompt.md"
+          wc -c "$RUNNER_TEMP/prompt.md"
+
+      - name: Configure Pi
+        run: |
+          mkdir -p "$HOME/.pi/agent"
+          cat > "$HOME/.pi/agent/settings.json" <<JSON
+          {
+            "defaultProjectTrust": "never",
+            "enableInstallTelemetry": false
+          }
+          JSON
+
+      - name: Review the release
+        env:
+          MODEL: ${{ inputs.model }}
+          THINKING: ${{ inputs.thinking }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          PROMPT: ${{ runner.temp }}/prompt.md
+          OUT: ${{ runner.temp }}/review.md
+        run: bash "$RUNNER_TEMP/ci/scripts/review.sh"
+
+      - name: Report and enforce the verdict
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          MODEL: ${{ inputs.model }}
+          CI_REF: ${{ inputs.ci-ref }}
+        run: |
+          {
+            printf '## Release review\n\n'
+            printf '<sub>`%s..%s`. Model `%s`, review prompt `%s`.</sub>\n\n' \
+              "$BASE" "$(git rev-parse --short HEAD)" "$MODEL" "$CI_REF"
+            cat "$RUNNER_TEMP/review.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          verdict=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$RUNNER_TEMP/review.md" | tail -1 | grep -Eo 'BLOCK|PASS' || true)
+          case "$verdict" in
+            PASS) echo "Release review passed." ;;
+            BLOCK)
+              echo "::error::The release review reports P0 or P1 findings; see the job summary. Fix them, then release again."
+              exit 1 ;;
+            *)
+              echo "::error::The release review did not end with a REVIEW-VERDICT line. Treating it as inconclusive."
+              exit 1 ;;
+          esac

@@ -1,8 +1,8 @@
 ## Review the change
 
-Review the pull-request diff: `git diff origin/<base>...HEAD`, with the base
-named above. Report defects the change introduces or worsens; do not present
-pre-existing defects as regressions or expand into a repository audit.
+Review the diff named above. Report defects the change introduces or worsens;
+do not present pre-existing defects as regressions or expand into a repository
+audit.
 
 Read the full diff and enough surrounding code, callers, configuration, and
 repository guidance to verify each concern. Check correctness, error handling,
