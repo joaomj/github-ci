@@ -15,11 +15,11 @@ on:
       model:
         description: Model id for the canary review.
         type: string
-        default: openrouter/deepseek/deepseek-v4.1-flash-1214
+        default: openrouter/google/gemini-helium
       thinking:
         description: Thinking level passed to the model.
         type: string
-        default: medium
+        default: high
 
 permissions:
   contents: read

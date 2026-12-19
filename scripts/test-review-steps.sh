@@ -3,7 +3,7 @@
 #
 #   scripts/test-review-steps.sh
 #
-# Extracts the history, prompt, and post steps from ai-review.yml and runs them
+# Extracts the pull request, history, prompt, and post steps from ai-review.yml and runs them
 # against a scratch repository, with a stub `gh` that serves review histories.
 # Runs review.sh with a stub `pi` to check the verdict it writes or derives.
 # Makes no network or model calls. Exits non-zero when a case fails.
@@ -22,10 +22,11 @@ step() {
   yq -r ".jobs.review.steps[] | select(.name == \"$1\") | .run" "$wf" \
     | sed -e 's/\${{ inputs.model }}/model/g' -e 's/\${{ inputs.ci-ref }}/ref/g'
 }
+step "Find the pull request" > "$t/find.sh"
 step "Check earlier reviews" > "$t/history.sh"
 step "Assemble the review prompt" > "$t/assemble.sh"
 step "Post the review" > "$t/post.sh"
-for f in history assemble post; do [ -s "$t/$f.sh" ] || { echo "step $f not found in $wf" >&2; exit 1; }; done
+for f in find history assemble post; do [ -s "$t/$f.sh" ] || { echo "step $f not found in $wf" >&2; exit 1; }; done
 
 cat > "$t/bin/gh" <<'G'
 #!/bin/sh
@@ -97,6 +98,17 @@ expect "an inconclusive round counts"        1 "" capped "$(block "$a")" "$(bloc
 expect "a human comment is ignored"          0 1 full \
   "$(jq -n '{user: {login: "alice"}, body: "## AI review\nREVIEW-VERDICT: PASS"}')"
 
+# find EVENT HEAD_REPO: run the lookup step for a pull request from HEAD_REPO.
+find() {
+  jq -n --arg r "$2" '{base: {ref: "main"}, head: {ref: "f", sha: "abc", repo: {full_name: $r}}}' > "$FIXTURE"
+  jq '{pull_request: .}' "$FIXTURE" > "$t/event.json"
+  : > "$t/env"
+  GITHUB_EVENT_NAME=$1 GITHUB_EVENT_PATH=$t/event.json GITHUB_ENV=$t/env bash -e "$t/find.sh" > /dev/null 2>&1
+}
+check  "a pull request event sets the head"  "find pull_request o/r && grep -qx HEAD_SHA=abc '$t/env' && grep -qx BASE_REF=main '$t/env'"
+check  "a comment looks up the head"         "find issue_comment o/r && grep -qx HEAD_SHA=abc '$t/env' && grep -qx HEAD_REF=f '$t/env'"
+check  "a fork pull request is refused"      "! find issue_comment fork/r && [ ! -s '$t/env' ]"
+
 printf 'findings\nREVIEW-VERDICT: BLOCK\n' > "$RUNNER_TEMP/review.md"
 ROUND=1 bash -e "$t/post.sh"
 check  "the comment records the head commit" "grep -q '<!-- ai-review-sha: $b -->' '$POSTED'"
@@ -119,13 +131,13 @@ verdict() {
   got=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$t/report.md" | tail -1 | grep -Eo 'BLOCK|PASS' || echo none)
   check "$1" "[ '$got' = '$2' ]"
 }
-verdict "clean report without a line passes (real)" PASS "$(cat <<'R'
+IFS= read -r -d '' real_report <<'R' || true
 No actionable P0–P3 findings identified.
 
 ### Coverage note
 Reviewed the full PR diff (`git diff origin/main...HEAD`), which changes only the package version from `1.0.2` to `1.1.0` in `package.json` and the two root version fields of `package-lock.json`. Verified consistency between manifest and lockfile, checked the release workflow's version-match requirements (`package.json`, lockfile top-level, and `packages[""]`), confirmed the version bump matches the repository's prior release-commit pattern, and inspected recent history to confirm a minor bump is consistent with the new feature and fixes already on `main`. No dependency, code, configuration, or test changes are present in this diff. Verification gaps: did not run `npm ci`, the test suite, or the release workflow, as this review was read-only and the change is metadata-only.
 R
-)"
+verdict "clean report without a line passes (real)" PASS "$real_report"
 verdict "a P1 without a line blocks"          BLOCK $'## Findings\n### [P1] Data loss\nbody'
 verdict "only P2 and P3 without a line pass"  PASS  $'### [P2] Slow\n### [P3] Typo'
 verdict "a hyphenated clean sentence passes"  PASS  'No actionable P0-P3 findings identified.'
