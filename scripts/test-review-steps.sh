@@ -119,13 +119,13 @@ verdict() {
   got=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$t/report.md" | tail -1 | grep -Eo 'BLOCK|PASS' || echo none)
   check "$1" "[ '$got' = '$2' ]"
 }
-verdict "clean report without a line passes (real)" PASS "$(cat <<'R'
+IFS= read -r -d '' real_report <<'R' || true
 No actionable P0–P3 findings identified.
 
 ### Coverage note
 Reviewed the full PR diff (`git diff origin/main...HEAD`), which changes only the package version from `1.0.2` to `1.1.0` in `package.json` and the two root version fields of `package-lock.json`. Verified consistency between manifest and lockfile, checked the release workflow's version-match requirements (`package.json`, lockfile top-level, and `packages[""]`), confirmed the version bump matches the repository's prior release-commit pattern, and inspected recent history to confirm a minor bump is consistent with the new feature and fixes already on `main`. No dependency, code, configuration, or test changes are present in this diff. Verification gaps: did not run `npm ci`, the test suite, or the release workflow, as this review was read-only and the change is metadata-only.
 R
-)"
+verdict "clean report without a line passes (real)" PASS "$real_report"
 verdict "a P1 without a line blocks"          BLOCK $'## Findings\n### [P1] Data loss\nbody'
 verdict "only P2 and P3 without a line pass"  PASS  $'### [P2] Slow\n### [P3] Typo'
 verdict "a hyphenated clean sentence passes"  PASS  'No actionable P0-P3 findings identified.'
