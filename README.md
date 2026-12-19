@@ -73,7 +73,7 @@ there is no server, no queue, and no long-lived agent process.
 |---|---|---|
 | `ci-ref` | required | Tag in this repository supplying the workflow and the review prompt |
 | `config-ref` | `''` | Ignored; accepted so callers installed with it keep working |
-| `model` | `openrouter/deepseek/deepseek-v4.1-flash-1214` | Reviewer model |
+| `model` | `openrouter/google/gemini-helium` | Reviewer model |
 | `thinking` | `medium` | Thinking level, clamped to what the model supports |
 
 ### Credentials
