@@ -2,7 +2,8 @@
 
 Shared GitHub automation for my repositories:
 
-- an AI code review on every pull request opened against the default branch;
+- an AI code review of pull requests, either on every pull request opened
+  against the default branch or on demand when someone comments `/review`;
 - an AI review of everything a release will ship, before the release exists;
 - a baseline branch policy applied to each repository.
 
@@ -20,7 +21,8 @@ tag, and every caller can move to it with one command.
 | `review/guidelines.md` | What the review checks, how it ranks findings, and the report format |
 | `review/rereview.md` | Scope for a review after a block: earlier findings and new commits only |
 | `review/verdict.md` | The `REVIEW-VERDICT` protocol appended to the guidelines |
-| `caller/ai-review.yml` | Template for the caller file installed per repository |
+| `caller/ai-review.yml` | Caller template that reviews every pull request |
+| `caller/ai-review-on-demand.yml` | Caller template that reviews a pull request on a `/review` comment |
 | `templates/` | Pull request and issue templates installed per repository |
 | `scripts/lib.sh` | Shared helpers: ref resolution, pull-request helper |
 | `scripts/install-review.sh` | Writes the caller file into repositories |
@@ -30,8 +32,10 @@ tag, and every caller can move to it with one command.
 
 ## How a review runs
 
-1. A pull request opens against the default branch, and the caller workflow
-   starts the reusable workflow at the tag the caller pins.
+1. A pull request opens against the default branch, or someone with write
+   access comments `/review` on a pull request, and the caller workflow starts
+   the reusable workflow at the tag the caller pins. For a comment, the job
+   looks up the pull request's branch and head commit.
 2. The job installs [Pi](https://pi.dev) and Node on a fresh `ubuntu-latest`
    runner, then fetches this repository at `ci-ref`.
 3. It assembles one prompt: a scope header, `review/prelude.md`,
@@ -63,6 +67,21 @@ looping between an agent author and the reviewer:
 - **A cap of 3 rounds.** After 3 AI reviews without a pass, the job fails
   without calling the model. A person decides: fix it, close it, or merge with
   the admin bypass. `MAX_ROUNDS` in the workflow sets the cap.
+
+### On-demand reviews
+
+A repository installed with `--on-demand` is reviewed only when the owner, a
+member, or a collaborator comments a line starting with `/review` on a pull
+request. Comments from anyone else are ignored, so a stranger cannot spend
+model calls on a public repository. The same rules apply as for automatic
+reviews: a pull request that already passed is not reviewed again, a
+re-review after a block covers only the new commits, and the round cap holds.
+
+A comment-triggered run is not a check on the pull request, so it cannot block
+a merge. Do not require the `ai-review / review` check in a repository that
+uses the on-demand caller: the check would never report, and every merge would
+stay blocked. Follow a run with
+`gh run list --repo joaomj/<repo> --workflow "AI review" --event issue_comment`.
 
 Nothing is hosted. Each review is one job in the repository being reviewed, so
 there is no server, no queue, and no long-lived agent process.
@@ -141,12 +160,14 @@ jobs:
 
 ```bash
 # 1. install the caller on a branch and open a pull request
+#    (add --on-demand to review only on a /review comment)
 scripts/install-review.sh joaomj/example-repo
 
 # 2. give the job its credential
 gh secret set LLM_API_KEY --repo joaomj/example-repo
 
-# 3. after the caller merges, require the check (see Baseline policy)
+# 3. after the caller merges, require the check (see Baseline policy);
+#    skip this for an on-demand caller
 ```
 
 `install-review.sh` validates the tag before touching anything, so a typo

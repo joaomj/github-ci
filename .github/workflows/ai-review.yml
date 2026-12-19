@@ -45,10 +45,18 @@ permissions:
 jobs:
   review:
     name: review
+    # Runs on a pull request event, or on a `/review` comment on a pull request
+    # from someone with write access. A comment does not carry the pull request,
+    # so the first step looks it up.
     if: >-
-      github.event.pull_request.draft == false &&
-      github.event.repository.private == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.repository.private == false && (
+        (github.event_name == 'pull_request' &&
+          github.event.pull_request.draft == false &&
+          github.event.pull_request.head.repo.full_name == github.repository) ||
+        (github.event_name == 'issue_comment' &&
+          github.event.issue.pull_request &&
+          startsWith(github.event.comment.body, '/review') &&
+          contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -57,12 +65,25 @@ jobs:
     env:
       PI_TELEMETRY: '0'
       PI_SKIP_VERSION_CHECK: '1'
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      BASE_REF: ${{ github.event.pull_request.base.ref }}
-      HEAD_REF: ${{ github.event.pull_request.head.ref }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
       MAX_ROUNDS: 3
     steps:
+      - name: Find the pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            jq '.pull_request' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr.json"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          fi
+          head_repo=$(jq -r '.head.repo.full_name' "$RUNNER_TEMP/pr.json")
+          if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::Pull request #$PR_NUMBER comes from $head_repo. Only branches in this repository are reviewed."
+            exit 1
+          fi
+          jq -r '"BASE_REF=\(.base.ref)\nHEAD_REF=\(.head.ref)\nHEAD_SHA=\(.head.sha)"' "$RUNNER_TEMP/pr.json" >> "$GITHUB_ENV"
+
       # A pull request passes review once: a push after a PASS ends the job green
       # without spending a model call. After a BLOCK or an inconclusive review,
       # every push is reviewed again, so a block cannot be pushed past. Rounds
@@ -101,7 +122,7 @@ jobs:
         if: steps.prior.outputs.reviewed != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.HEAD_SHA }}
           fetch-depth: 0
 
       - name: Install Node.js
