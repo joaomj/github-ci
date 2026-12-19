@@ -34,7 +34,7 @@ on:
       thinking:
         description: Thinking level passed to the model.
         type: string
-        default: medium
+        default: high
     secrets:
       LLM_API_KEY:
         required: true

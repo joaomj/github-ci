@@ -19,7 +19,7 @@ on:
       thinking:
         description: Thinking level passed to the model.
         type: string
-        default: medium
+        default: high
 
 permissions:
   contents: read
