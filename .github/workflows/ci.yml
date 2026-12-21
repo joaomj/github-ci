@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review-steps:
+    name: Review steps tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash scripts/test-review-steps.sh
+
+  lint:
+    name: Workflow and shell lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816
+        with:
+          shellcheck: false
+          version: "1.7.7"
+      - name: Caller and template YAML parses
+        run: |
+          for f in caller/*.yml templates/ISSUE_TEMPLATE/*.yml; do
+            yq '.' "$f" >/dev/null
+          done
+      - name: Shellcheck
+        run: shellcheck -S error scripts/*.sh
