@@ -1,0 +1,44 @@
+name: Auto-assign
+
+# Reusable: assign every opened pull request to the maintainer.
+#
+# A repository installs a caller workflow that names this file:
+#
+#   jobs:
+#     assign:
+#       permissions:
+#         pull-requests: write
+#       uses: joaomj/github-ci/.github/workflows/auto-assign.yml@<commit>
+#
+# The caller runs on pull_request_target so a fork pull request gets a
+# writable token; this workflow checks out nothing and installs nothing.
+# Assignment is a notification, not a claim of ownership.
+
+on:
+  workflow_call:
+    inputs:
+      assignee:
+        description: GitHub login assigned to every opened pull request.
+        type: string
+        required: false
+        default: 'joaomj'
+
+permissions: {}
+
+jobs:
+  assign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Assign the maintainer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          ASSIGNEE: ${{ inputs.assignee }}
+        shell: bash
+        run: |
+          gh api --method POST "repos/${GH_REPO}/issues/${NUMBER}/assignees" \
+            -f "assignees[]=${ASSIGNEE}" --jq '.assignees[].login'

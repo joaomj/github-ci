@@ -1,0 +1,13 @@
+name: Auto-assign
+
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  assign:
+    permissions:
+      pull-requests: write
+    uses: joaomj/github-ci/.github/workflows/auto-assign.yml@@CI_REF_AT@@
