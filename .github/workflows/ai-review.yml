@@ -30,7 +30,7 @@ on:
       model:
         description: Model id for the review.
         type: string
-        default: openrouter/google/gemini-helium
+        default: opencode-go/kimi-k3.2-flash
       thinking:
         description: Thinking level passed to the model.
         type: string
@@ -146,7 +146,7 @@ jobs:
       - name: Install Pi
         if: steps.prior.outputs.reviewed != 'true'
         run: |
-          npm install --prefix "$RUNNER_TEMP/pi" @earendil-works/pi-coding-agent@1.4.0
+          npm install --prefix "$RUNNER_TEMP/pi" @earendil-works/pi-coding-agent@1.12.0
           printf '%s\n' "$RUNNER_TEMP/pi/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Fetch this repository
