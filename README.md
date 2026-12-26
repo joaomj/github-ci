@@ -228,6 +228,52 @@ Two limits are worth knowing:
   required reviews. On a single-admin account the policy constrains future
   collaborators, not its owner.
 
+## CI across repositories
+
+One policy everywhere, verified 2026-12-26. Triggers are only pull-request
+opened/synchronized and push to the default branch, plus release-time checks
+where a repository has them. There are no scheduled/nightly runs. CodeQL is
+off in every repository below (`not-configured`, or never enabled); lint,
+tests, review, and Dependabot carry the weight.
+
+| Repository | Vis. | CI (`ci` workflow) | AI review | Dependabot |
+|---|---|---|---|---|
+| `pi-agent-config` | public | oxlint, strict `tsc`, extension paths, ShellCheck, permission-policy checks, eval seeds | required | actions, npm (grouped weekly) |
+| `finrod` | public | pre-existing: `tsc` ×3 projects + TS test suite (Python suite joins CI after the Python migration) | required | npm, pip, actions (grouped weekly) |
+| `imladris` | public | Ruff, ShellCheck (deploy), pytest | required | uv, actions (grouped weekly) |
+| `github-ci` | public | review-steps tests, workflow/shell lint; canary at release | none on its own PRs (no caller installed here) | actions (grouped weekly) |
+| `local-llm` | public | ShellCheck | required | pre-existing |
+| `computer-cleanup-services` | public | ShellCheck, pytest | required | pre-existing |
+| `video-to-text` | public | pre-existing: Ruff, pytest subset, macOS Swift build | required | pre-existing |
+| `brazil-crime` | private | none (no locally-verified step) | reports only¹ | actions |
+| `linkedin` | private | ShellCheck | reports only¹ | actions |
+| `minipc` | private | ShellCheck | reports only¹ | actions |
+| `dotfiles` | private | ShellCheck | reports only¹ | actions |
+| `home-network` | private | none (Ruff debt: 24 findings under the default rule set, 170 with E501 line length; not gated) | reports only¹ | uv, actions |
+| `contador` | private | Ruff, pytest | reports only¹ | uv, actions |
+| `my-tv` | private | none | reports only¹ | actions |
+| `camera` | private | ShellCheck, pytest (CI installs ffmpeg) | reports only¹ | uv, actions |
+
+¹ Private repositories on the free plan cannot require status checks or use
+branch rulesets (GitHub Pro required), so the review runs and reports but
+cannot block a merge there. Public repositories have it required via the
+`default-branch` ruleset.
+
+Skipped repositories:
+
+- `joaomj` — GitHub profile repository. No pull requests, no CI, no reviews,
+  by decision. (A legacy review caller from before this policy still sits in
+  the repo; it is not maintained.)
+- `vps-infra`, `genera-dna` — inactive: last pushed 2026-10-15 and 2026-10-11,
+  outside the 60-day activity window at the 2026-12-26 rollout. Apply the
+  rollout when they become active again.
+- Forks and long-inactive repositories (e.g. `rossman_sales_prediction`,
+  last pushed 2022) are out of scope.
+
+The reviewer model defaults to `opencode-go/kimi-k3.2-flash` at thinking
+`high`, run by Pi 1.12.0; every repository's `LLM_API_KEY` secret holds the
+opencode-go key for that provider.
+
 ## Operations
 
 | Task | Command |
