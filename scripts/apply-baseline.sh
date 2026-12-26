@@ -10,14 +10,13 @@
 #   1. Settings: pull requests on, outside pull requests closed to
 #      non-collaborators, default merge commit message, secret scanning and
 #      push protection.
-#   2. CodeQL default setup.
-#   3. Pull request and issue templates.
-#   4. A "default-branch" ruleset: no deletion, no force push, signed commits,
-#      required pull request, and a CodeQL gate wherever CodeQL reports.
+#   2. Pull request and issue templates.
+#   3. A "default-branch" ruleset: no deletion, no force push, signed commits
+#      and required pull request.
 #
-# Code scanning must produce results before a CodeQL rule can gate a merge, so
-# the rule is added only where an analysis exists. The first run enables
-# scanning; re-run later to add the rule.
+# CodeQL is deliberately not configured: lint, tests and Dependabot carry the
+# weight on these repositories, and CodeQL's per-run cost buys little.
+# Secret scanning is the security feature the free plan offers here.
 
 set -euo pipefail
 
@@ -98,15 +97,6 @@ review_rule=$(jq -n '{
   }
 }')
 
-codeql_rule=$(jq -n '{
-  type: "code_scanning",
-  parameters: {
-    code_scanning_tools: [
-      { tool: "CodeQL", alerts_threshold: "errors", security_alerts_threshold: "high_or_higher" }
-    ]
-  }
-}')
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cat > "$work/body.md" <<'MD'
@@ -120,7 +110,7 @@ MD
 for repo in "${repos[@]}"; do
   printf '\n== %s\n' "$repo"
   if [ "$dry_run" -eq 1 ]; then
-    printf 'would set pull requests, merge message, secret scanning, CodeQL, templates, and the default-branch ruleset\n'
+    printf 'would set pull requests, merge message, secret scanning, templates, and the default-branch ruleset\n'
     continue
   fi
 
@@ -133,13 +123,6 @@ for repo in "${repos[@]}"; do
     printf 'settings: pull requests on, collaborators-only, merge message, secret scanning\n'
   else
     die "cannot change the settings of $repo"
-  fi
-
-  if printf '{"state":"configured"}' \
-      | gh api --method PATCH "repos/$repo/code-scanning/default-setup" --input - >/dev/null 2>&1; then
-    printf 'codeql: default setup configured\n'
-  else
-    printf 'codeql: cannot configure default setup, the CodeQL rule will be skipped\n'
   fi
 
   template_result=$(open_pr "$repo" repo-baseline "Add the standard templates" "$work/body.md" \
@@ -156,16 +139,10 @@ for repo in "${repos[@]}"; do
 
   rules=$base_ruleset
   note=""
-  if [ "$(gh api "repos/$repo/code-scanning/analyses?per_page=1" 2>/dev/null | jq 'length' || printf 0)" -gt 0 ]; then
-    rules=$(printf '%s\n%s\n' "$base_ruleset" "$codeql_rule" | jq -s '.[0] * {rules: (.[0].rules + [.[1]])}')
-    note="with the CodeQL gate"
-  else
-    note="without the CodeQL gate, re-run once code scanning has results"
-  fi
   payload=$rules
   if [ "$require_review" -eq 1 ]; then
     payload=$(printf '%s\n%s\n' "$rules" "$review_rule" | jq -s '.[0] * {rules: (.[0].rules + [.[1]])}')
-    note="$note, requiring the AI review check"
+    note="requiring the AI review check"
   fi
 
   existing=$(gh api "repos/$repo/rulesets" 2>/dev/null | jq -r '.[] | select(.name == "default-branch") | .id' || true)

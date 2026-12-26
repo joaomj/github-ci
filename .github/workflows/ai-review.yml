@@ -89,6 +89,10 @@ jobs:
       # every push is reviewed again, so a block cannot be pushed past. Rounds
       # are capped so an agent author and the reviewer cannot loop: after the
       # cap, the job fails without a model call and a person decides.
+      #
+      # Exception: a manual `/review` comment is an explicit request to look at
+      # new work, so it bypasses the PASS shortcut. With no new commits since
+      # the last review it still skips; with new commits it delta-reviews them.
       - name: Check earlier reviews
         id: prior
         env:
@@ -100,7 +104,16 @@ jobs:
           rounds=$(jq length "$RUNNER_TEMP/reviews.json")
           jq -r 'last // ""' "$RUNNER_TEMP/reviews.json" > "$RUNNER_TEMP/last-review.md"
           verdict=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$RUNNER_TEMP/last-review.md" | tail -1 | grep -Eo 'BLOCK|PASS' || true)
+          last_sha=$(grep -Eo '<!-- ai-review-sha: [0-9a-f]{40} -->' "$RUNNER_TEMP/last-review.md" | head -1 | grep -Eo '[0-9a-f]{40}' || true)
           if [ "$verdict" = PASS ]; then
+            if [ "$GITHUB_EVENT_NAME" = issue_comment ] && [ -n "$last_sha" ] && [ "$HEAD_SHA" != "$last_sha" ]; then
+              echo "Manual /review after a pass, with new commits since $last_sha. Delta-reviewing."
+              {
+                echo "round=$((rounds + 1))"
+                echo "last-sha=$last_sha"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "This pull request already passed AI review. Skipping."
             echo "reviewed=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -112,7 +125,6 @@ jobs:
           if [ "$rounds" -gt 0 ]; then
             echo "The last AI review ended in ${verdict:-no verdict}. Reviewing again."
           fi
-          last_sha=$(grep -Eo '<!-- ai-review-sha: [0-9a-f]{40} -->' "$RUNNER_TEMP/last-review.md" | head -1 | grep -Eo '[0-9a-f]{40}' || true)
           {
             echo "round=$((rounds + 1))"
             echo "last-sha=$last_sha"
