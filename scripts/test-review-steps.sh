@@ -98,6 +98,14 @@ expect "an inconclusive round counts"        1 "" capped "$(block "$a")" "$(bloc
 expect "a human comment is ignored"          0 1 full \
   "$(jq -n '{user: {login: "alice"}, body: "## AI review\nREVIEW-VERDICT: PASS"}')"
 
+# Manual /review: bypasses the pass shortcut only when new commits arrived.
+export GITHUB_EVENT_NAME=issue_comment
+expect "manual review after a pass delta-reviews" 0 2 rereview \
+  "$(bot "$(printf '## AI review\n\n<!-- ai-review-sha: %s -->\nREVIEW-VERDICT: PASS' "$a")")"
+expect "manual review at the reviewed commit skips" 0 "" skip \
+  "$(bot "$(printf '## AI review\n\n<!-- ai-review-sha: %s -->\nREVIEW-VERDICT: PASS' "$b")")"
+unset GITHUB_EVENT_NAME
+
 # find EVENT HEAD_REPO: run the lookup step for a pull request from HEAD_REPO.
 find() {
   jq -n --arg r "$2" '{base: {ref: "main"}, head: {ref: "f", sha: "abc", repo: {full_name: $r}}}' > "$FIXTURE"

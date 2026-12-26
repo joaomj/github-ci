@@ -2,9 +2,9 @@
 
 Shared GitHub automation for my repositories:
 
-- an AI code review of pull requests, either on every pull request opened
-  against the default branch or on demand when someone comments `/review`;
-- an AI review of everything a release will ship, before the release exists;
+- one AI review policy for every repository: review a pull request once
+  when it opens against the default branch, and delta-review new commits
+  when someone with write access comments `/review`;
 - a baseline branch policy applied to each repository.
 
 A repository holds one small caller file naming a workflow here, pinned to a
@@ -16,17 +16,16 @@ tag, and every caller can move to it with one command.
 | Path | What it is |
 |---|---|
 | `.github/workflows/ai-review.yml` | Reusable review workflow called by every repository |
-| `.github/workflows/release-review.yml` | Reusable pre-release review, dispatched by a repository's release script |
+| `.github/workflows/release-review.yml` | Reusable pre-release review; not part of the review policy (see Release review) |
 | `review/prelude.md` | CI-only constraints prepended to the guidelines |
 | `review/guidelines.md` | What the review checks, how it ranks findings, and the report format |
 | `review/rereview.md` | Scope for a review after a block: earlier findings and new commits only |
 | `review/verdict.md` | The `REVIEW-VERDICT` protocol appended to the guidelines |
-| `caller/ai-review.yml` | Caller template that reviews every pull request |
-| `caller/ai-review-on-demand.yml` | Caller template that reviews a pull request on a `/review` comment |
+| `caller/ai-review.yml` | Caller template: automatic review on open, `/review` delta re-review by comment |
 | `templates/` | Pull request and issue templates installed per repository |
 | `scripts/lib.sh` | Shared helpers: ref resolution, pull-request helper |
 | `scripts/install-review.sh` | Writes the caller file into repositories |
-| `scripts/apply-baseline.sh` | Repository settings, CodeQL, templates, ruleset |
+| `scripts/apply-baseline.sh` | Repository settings, templates, ruleset (no CodeQL) |
 | `scripts/release.sh` | Cuts a release tag |
 | `scripts/test-review-steps.sh` | Tests the review workflow's shell steps offline |
 
@@ -51,7 +50,9 @@ tag, and every caller can move to it with one command.
 A pull request passes review once. A push after a `PASS` still runs the job,
 so a required check reports, but the job finds the passing `## AI review`
 comment and ends green without calling the model. Code pushed after a `PASS`
-is not reviewed.
+is not reviewed unless someone with write access comments `/review`, which
+bypasses the shortcut and delta-reviews only the commits added since the
+last reviewed commit (with no new commits it still skips).
 
 After a `BLOCK` or a review without a verdict, every push is reviewed again,
 so a block cannot be cleared by pushing past it. Re-reviews converge instead of
@@ -68,19 +69,13 @@ looping between an agent author and the reviewer:
   without calling the model. A person decides: fix it, close it, or merge with
   the admin bypass. `MAX_ROUNDS` in the workflow sets the cap.
 
-### On-demand reviews
+### Manual re-review with `/review`
 
-A repository installed with `--on-demand` is reviewed only when the owner, a
-member, or a collaborator comments a line starting with `/review` on a pull
-request. Comments from anyone else are ignored, so a stranger cannot spend
-model calls on a public repository. The same rules apply as for automatic
-reviews: a pull request that already passed is not reviewed again, a
-re-review after a block covers only the new commits, and the round cap holds.
-
-A comment-triggered run is not a check on the pull request, so it cannot block
-a merge. Do not require the `ai-review / review` check in a repository that
-uses the on-demand caller: the check would never report, and every merge would
-stay blocked. Follow a run with
+Commenting `/review` (owner, member, or collaborator only, so a stranger
+cannot spend model calls on a public repository) delta-reviews just the
+commits added since the last reviewed commit, including after a pass. The
+automatic opened/synchronize runs still report the `ai-review / review`
+check that gates merges; follow a comment run with
 `gh run list --repo joaomj/<repo> --workflow "AI review" --event issue_comment`.
 
 Nothing is hosted. Each review is one job in the repository being reviewed, so
@@ -106,68 +101,26 @@ The review step, where the agent runs commands, has no token in its environment.
 
 ## Release review
 
-A pull request review sees one change. A release ships every change since the
-previous release together, including code pushed after a pull request passed,
-merges through the admin bypass, and changes that only break in combination.
-`release-review.yml` reviews that whole range before the release exists:
+There is no release review gate. A whole-range review at release time
+re-reviews code that pull-request reviews already saw, has no round cap, and
+loops: fix a finding, release again, find another. The policy puts review at
+pull-request time instead, where re-reviews converge on the delta.
 
-1. The repository's release script dispatches its caller with the commit to
-   release, and waits for the run.
-2. The job reviews `git diff <previous vX.Y.Z tag>..<commit>` with the same
-   prelude, guidelines, verdict text, and model as a pull request review.
-3. The report goes to the run's job summary. A `BLOCK` or a missing verdict
-   fails the run, and the release script stops before it commits, tags, or
-   publishes anything.
-
-A blocked release is fixed with new commits and a new release attempt, so the
-pull-request round cap does not apply. Pass `base` to review from a tag other
-than the newest one reachable from the commit.
-
-The gate runs before the tag because a tag can already be the release: a
-package installed from a Git tag is out once the tag is pushed. It runs in
-Actions rather than locally so it uses the repository's `LLM_API_KEY`, and the
-release script keeps signing the commit and tag with your key.
-
-The caller, in the repository being released:
-
-```yaml
-name: Release review
-
-on:
-  workflow_dispatch:
-    inputs:
-      head:
-        description: Commit to release
-        type: string
-        required: true
-
-permissions:
-  contents: read
-
-jobs:
-  release-review:
-    uses: joaomj/github-ci/.github/workflows/release-review.yml@v1
-    with:
-      ci-ref: v1
-      head: ${{ inputs.head }}
-    secrets:
-      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-```
-
-`joaomj/pi-agent-config` uses it from `scripts/release.sh`.
+`release-review.yml` stays in this repository as a reusable workflow for a
+manual `workflow_dispatch` when a whole-range look is wanted, but no
+repository's release script dispatches it and nothing blocks a release on it.
+Releases run tests and package checks only.
 
 ## Install a review in a repository
 
 ```bash
 # 1. install the caller on a branch and open a pull request
-#    (add --on-demand to review only on a /review comment)
 scripts/install-review.sh joaomj/example-repo
 
 # 2. give the job its credential
 gh secret set LLM_API_KEY --repo joaomj/example-repo
 
-# 3. after the caller merges, require the check (see Baseline policy);
-#    skip this for an on-demand caller
+# 3. after the caller merges, require the check (see Baseline policy)
 ```
 
 `install-review.sh` validates the tag before touching anything, so a typo
@@ -253,7 +206,6 @@ through a pull request. Admin bypass still applies, as everywhere.
 | Deletion and force-push protection | ruleset rules |
 | Required signed commits | ruleset rule |
 | Required pull request, thread resolution | ruleset rule |
-| CodeQL gate at high-risk severity | ruleset rule, added once CodeQL reports |
 | Required AI review | ruleset rule with `--require-review` |
 | Admin escape hatch | ruleset bypass, mode `always` |
 | Secret scanning and push protection | repository settings |
@@ -272,8 +224,6 @@ scripts/apply-baseline.sh --require-review joaomj/example-repo
 
 Two limits are worth knowing:
 
-- The CodeQL rule needs scan results, so the first run configures scanning and
-  adds the rule only where an analysis exists. Re-run later to add it.
 - Bypass mode `always` means a repository admin skips every rule, including
   required reviews. On a single-admin account the policy constrains future
   collaborators, not its owner.
@@ -350,8 +300,8 @@ for an outside contributor.
   the runtime behavior of the change.
 - A re-review sees only the commits added since the blocked review, so a defect
   the first round missed in older code stays missed.
-- This repository is scanned with CodeQL default setup for the `actions`
-  language. Its own ruleset gains the CodeQL gate once a first analysis exists.
+- CodeQL is not configured, matching the policy in `apply-baseline.sh`:
+  lint, tests, and Dependabot carry the weight on these repositories.
 
 ## Development
 
