@@ -239,7 +239,7 @@ tests, review, and Dependabot carry the weight.
 | Repository | Vis. | CI (`ci` workflow) | AI review | Dependabot |
 |---|---|---|---|---|
 | `pi-agent-config` | public | oxlint, strict `tsc`, extension paths, ShellCheck, permission-policy checks, eval seeds | required | actions, npm (grouped weekly) |
-| `finrod` | public | pre-existing: `tsc` ×3 projects + TS test suite (Python suite joins CI after the Python migration) | required | npm, pip, actions (grouped weekly) |
+| `finrod` | public | ShellCheck (deploy), pytest via uv (Python-only since the 2026-12 migration; Ruff not gated — 75 style findings) | required | uv, actions (grouped weekly) |
 | `imladris` | public | Ruff, ShellCheck (deploy), pytest | required | uv, actions (grouped weekly) |
 | `github-ci` | public | review-steps tests, workflow/shell lint; canary at release | none on its own PRs (no caller installed here) | actions (grouped weekly) |
 | `local-llm` | public | ShellCheck | required | pre-existing |
