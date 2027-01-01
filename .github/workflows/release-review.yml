@@ -36,6 +36,14 @@ on:
         description: Previous release; defaults to the newest vX.Y.Z tag reachable from head.
         type: string
         default: ''
+      model:
+        description: Ignored; kept so callers installed before the council keep working.
+        type: string
+        default: ''
+      thinking:
+        description: Ignored; kept so callers installed before the council keep working.
+        type: string
+        default: ''
       lens-model:
         description: Model id for the lens finders and the finalizer.
         type: string

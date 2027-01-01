@@ -96,6 +96,7 @@ there is no server, no queue, and no long-lived agent process.
 |---|---|---|
 | `ci-ref` | required | Tag in this repository supplying the workflow and the review prompt |
 | `config-ref` | `''` | Ignored; accepted so callers installed with it keep working |
+| `model` / `thinking` | `''` | Ignored; kept so callers installed before the council keep working |
 | `lens-model` / `lens-thinking` | `opencode-go/muse-ember-1.1` / `medium` | Lens finders and the finalizer |
 | `synth-model` / `synth-thinking` | `opencode-go/muse-ember-1.1` / `max` | Refuting synthesizer |
 | `critic-model` / `critic-thinking` | `opencode-go/kimi-k3.2-flash` / `max` | Cross-model critic (blocking candidates only) |
@@ -298,7 +299,9 @@ Four stages per review, run by `scripts/review.sh`:
 2. **Synthesizer** (Ember, `max`): re-opens cited code, tries to refute
    every candidate, dedupes by root cause and fingerprint, drops style and
    pre-existing candidates, and drafts the report. No verdict yet. A failed
-   lens is noted in its prompt and the review continues.
+   lens is noted in its prompt and the review continues, unless no lens
+   succeeded — then the review fails inconclusive rather than passing on
+   no finder evidence.
 3. **Cross-model critic** (Kimi, `max`): runs only when the draft proposes
    a P0/P1. With minimal context it confirms or demotes each blocking
    finding; a demotion needs cited evidence. If the critic call fails, the
