@@ -9,6 +9,8 @@ Produce the final report. Introduce no new findings and drop none silently.
   change. If the critic output says it was unavailable, keep the draft as is
   and say so in the coverage note.
 - Keep the draft's findings, order, ids, and evidence otherwise unchanged.
+  On a re-review, keep the draft's `Earlier findings` registry table
+  verbatim immediately after the summary line.
 - Open with exactly one summary line: `<n> blocking, <m> non-blocking.` —
   blocking means P0/P1 after demotions. If there are no findings at all,
   open with `0 blocking, 0 non-blocking.` and keep the draft's

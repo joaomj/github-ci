@@ -10,9 +10,9 @@
 # cross-model critic adjudicates only proposed P0/P1 findings (critic
 # model; skipped when the draft blocks nothing, non-fatal when it fails),
 # and a finalizer merges the adjudication and writes the verdict (lens
-# model). A failed lens is noted and the review continues; a failed
-# synthesizer or finalizer exits non-zero, so a broken run never looks
-# like an approving review. The verdict is not enforced here: callers
+# model). A failed lens is noted and the review continues unless no lens
+# succeeded; a failed synthesizer or finalizer exits non-zero, so a broken
+# run never looks like an approving review. The verdict is not enforced here: callers
 # post the report first, then fail on it.
 #
 # Some models drop the REVIEW-VERDICT line, most often from a clean report. When
@@ -72,6 +72,17 @@ while IFS= read -r lens; do
 done < "$PROMPT_DIR/lenses.txt"
 # shellcheck disable=SC2086  # word splitting of the pid list is intended
 wait $pids || true
+
+# Partial degradation is fine, but a review with zero finder evidence must
+# not pass: fail inconclusive instead.
+lens_ok=0
+while IFS= read -r lens; do
+  [ -n "$lens" ] && [ ! -e "$tmp/lens-$lens.failed" ] && lens_ok=$((lens_ok + 1))
+done < "$PROMPT_DIR/lenses.txt"
+if [ "$lens_ok" -eq 0 ]; then
+  printf '::error::No lens finder succeeded; refusing to review on no evidence.\n' >&2
+  exit 1
+fi
 
 {
   cat "$PROMPT_DIR/synth.md"

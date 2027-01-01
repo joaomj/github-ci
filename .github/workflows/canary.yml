@@ -12,6 +12,14 @@ name: Canary
 on:
   workflow_dispatch:
     inputs:
+      model:
+        description: Ignored; kept so callers installed before the council keep working.
+        type: string
+        default: ''
+      thinking:
+        description: Ignored; kept so callers installed before the council keep working.
+        type: string
+        default: ''
       lens-model:
         description: Model id for the lens finders and finalizer.
         type: string

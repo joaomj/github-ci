@@ -27,6 +27,14 @@ on:
         description: Ignored; kept so existing callers keep working.
         type: string
         default: ''
+      model:
+        description: Ignored; kept so callers installed before the council keep working.
+        type: string
+        default: ''
+      thinking:
+        description: Ignored; kept so callers installed before the council keep working.
+        type: string
+        default: ''
       # Council stages (see README, "Reviewer architecture"): parallel
       # lens finders and the finalizer share the lens model; the
       # synthesizer refutes and drafts; the cross-model critic only

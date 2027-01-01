@@ -34,7 +34,10 @@ Then draft the report:
 - Blocking findings (P0/P1) need your proof: a command and its output, or an
   exact `file:line` trace from a reachable entry point. A candidate that
   survives without proof is at most P2; say what would confirm it.
-- Start with no summary; one line only: `Draft findings below.`
+- Open with one line only: `Draft findings below.` — except on a re-review,
+  where the `Earlier findings` registry table from the re-review section
+  comes first, before that line. The registry is persisted state the next
+  round relies on; never bury or drop it.
 - End with a coverage note: scope reviewed, lenses that ran or were skipped
   or failed (their outputs say which), checks performed, pre-existing issues
   counted, and the specific verification gaps. Do not claim exhaustive

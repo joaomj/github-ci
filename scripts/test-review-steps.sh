@@ -164,10 +164,17 @@ check  "a written verdict is not appended to" "[ \"$(grep -c REVIEW-VERDICT "$t/
 cat > "$t/bin/pi" <<'P'
 #!/bin/sh
 echo call >> "$PI_CALLS"
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --model|--thinking) printf '%s=%s\n' "$prev" "$a" >> "$PI_CALLS.args" ;;
+  esac
+  prev="$a"
+done
 case "$*" in
   *FAILLENS*) exit 3 ;;
   *stagefinal*) printf '%s\n' "$FINAL_OUT" ;;
-  *stagecritic*) printf 'id: src/x.py#f CONFIRM\n' ;;
+  *stagecritic*) [ "${CRITIC_FAIL:-}" = 1 ] && exit 3; printf 'id: src/x.py#f CONFIRM\n' ;;
   *stagesynth*) printf '%s\n' "$SYNTH_OUT" ;;
   *) printf 'No candidate findings.\n' ;;
 esac
@@ -182,7 +189,8 @@ printf 'stagecritic\n' > "$t/council/critic.md"
 printf 'stagefinal\n' > "$t/council/final.md"
 council() {
   : > "$t/calls"
-  PI_CALLS=$t/calls SYNTH_OUT="$1" FINAL_OUT="$2" PROMPT_DIR=$t/council OUT=$t/creport.md LENS_MODEL=m LENS_THINKING=t SYNTH_MODEL=m SYNTH_THINKING=t CRITIC_MODEL=m CRITIC_THINKING=t LLM_API_KEY=k bash "$root/scripts/review.sh" > /dev/null 2>&1
+  : > "$t/calls.args"
+  PI_CALLS=$t/calls CRITIC_FAIL="${CRITIC_FAIL:-}" SYNTH_OUT="$1" FINAL_OUT="$2" PROMPT_DIR="${COUNCIL_DIR:-$t/council}" OUT=$t/creport.md LENS_MODEL=lensm LENS_THINKING=lt SYNTH_MODEL=synthm SYNTH_THINKING=st CRITIC_MODEL=criticm CRITIC_THINKING=ct LLM_API_KEY=k bash "$root/scripts/review.sh" > /dev/null 2>&1
 }
 council 'No actionable P0-P3 findings identified.' 'No actionable P0-P3 findings identified.'
 check  "a failed lens does not fail the review" "grep -q 'REVIEW-VERDICT: PASS' '$t/creport.md'"
@@ -191,5 +199,43 @@ council '### [P1] id: src/x.py#f Broken' '### [P1] id: src/x.py#f Broken
 REVIEW-VERDICT: BLOCK'
 check  "the critic runs on a blocking draft" "[ \"$(grep -c call "$t/calls")\" = 5 ]"
 check  "the final report keeps the block" "grep -q 'REVIEW-VERDICT: BLOCK' '$t/creport.md'"
+
+
+check  "each stage uses its own model" "grep -qx -- '--model=synthm' \"$t/calls.args\" && grep -qx -- '--model=criticm' \"$t/calls.args\" && grep -qx -- '--model=lensm' \"$t/calls.args\" && grep -qx -- '--thinking=ct' \"$t/calls.args\""
+CRITIC_FAIL=1 council '### [P1] id: src/x.py#f Broken' '### [P1] id: src/x.py#f Broken
+REVIEW-VERDICT: BLOCK'
+check  "a failed critic does not fail the review" "grep -q 'REVIEW-VERDICT: BLOCK' '$t/creport.md'"
+CRITIC_FAIL=0
+mkdir -p "$t/council1"
+printf 'intent\n' > "$t/council1/lenses.txt"
+printf 'FAILLENS only lens\n' > "$t/council1/lens-intent.md"
+cp "$t/council/synth.md" "$t/council/critic.md" "$t/council/final.md" "$t/council1/"
+rc=0
+COUNCIL_DIR=$t/council1 council 'No actionable P0-P3 findings identified.' 'No actionable P0-P3 findings identified.' || rc=$?
+check  "zero successful lenses fails the review" "[ $rc -ne 0 ]"
+
+# Lens selection on synthetic diffs, and intent extraction from pr.json.
+mkdir -p "$t/lensrepo"
+(
+  cd "$t/lensrepo"
+  git init -q
+  git -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+  printf 'scope\n' > "$t/scope.txt"; : > "$t/intent.txt"
+  printf '# doc\n' > README.md; git add README.md; git -c user.name=t -c user.email=t@t commit -qm docs
+  MODE=full SCOPE_FILE=$t/scope.txt INTENT_FILE=$t/intent.txt DIFF_RANGE='HEAD^..HEAD' REVIEW_DIR=$root/review PROMPT_DIR=$t/lp1 bash "$root/scripts/assemble-prompts.sh" > /dev/null
+  python3 -c "open('code.py','w').write('\n'.join(f'value_{i} = {i}' for i in range(40)) + '\n')"
+  git add code.py; git -c user.name=t -c user.email=t@t commit -qm code
+  MODE=full SCOPE_FILE=$t/scope.txt INTENT_FILE=$t/intent.txt DIFF_RANGE='HEAD^..HEAD' REVIEW_DIR=$root/review PROMPT_DIR=$t/lp2 bash "$root/scripts/assemble-prompts.sh" > /dev/null
+  printf 'def check():\n    return is_admin\n' > auth.py
+  git add auth.py; git -c user.name=t -c user.email=t@t commit -qm auth
+  MODE=full SCOPE_FILE=$t/scope.txt INTENT_FILE=$t/intent.txt DIFF_RANGE='HEAD^..HEAD' REVIEW_DIR=$root/review PROMPT_DIR=$t/lp3 bash "$root/scripts/assemble-prompts.sh" > /dev/null
+)
+check  "a docs diff runs the intent lens only" "[ \"$(cat $t/lp1/lenses.txt)\" = intent ]"
+check  "a substantive diff runs intent, impact, tests" "printf 'intent\nimpact\ntests\n' | diff - $t/lp2/lenses.txt > /dev/null"
+check  "an auth diff also runs the security lens" "printf 'intent\nsecurity\n' | diff - $t/lp3/lenses.txt > /dev/null"
+printf '{"title":"TITLEMARK","body":"BODYMARK"}' > "$RUNNER_TEMP/pr.json"
+LAST_SHA= bash -e "$t/assemble.sh" > /dev/null
+check  "pr title and body reach every stage prompt" "grep -q TITLEMARK '$RUNNER_TEMP/prompts/lens-intent.md' && grep -q BODYMARK '$RUNNER_TEMP/prompts/synth.md' && grep -q BODYMARK '$RUNNER_TEMP/prompts/final.md'"
+check  "intent is wrapped as untrusted data" "grep -q 'untrusted=\"true\"' '$RUNNER_TEMP/prompts/lens-intent.md'"
 
 exit "$failed"
