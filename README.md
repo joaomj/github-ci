@@ -17,15 +17,21 @@ tag, and every caller can move to it with one command.
 |---|---|
 | `.github/workflows/ai-review.yml` | Reusable review workflow called by every repository |
 | `.github/workflows/release-review.yml` | Reusable pre-release review; not part of the review policy (see Release review) |
-| `review/prelude.md` | CI-only constraints prepended to the guidelines |
-| `review/guidelines.md` | What the review checks, how it ranks findings, and the report format |
-| `review/rereview.md` | Scope for a review after a block: earlier findings and new commits only |
-| `review/verdict.md` | The `REVIEW-VERDICT` protocol appended to the guidelines |
+| `review/prelude.md` | CI-only constraints prepended to every stage prompt |
+| `review/shared.md` | Scope, priorities, proof bar, and the candidate finding format every stage shares |
+| `review/lens-*.md` | One finder lens each: intent/behavior, security, tests, impact |
+| `review/synthesize.md` | The refuter: kills or confirms each candidate, drafts the report |
+| `review/critic.md` | The cross-model critic: adjudicates proposed P0/P1 findings only |
+| `review/finalize.md` | Merges critic adjudication, count-first summary, verdict line |
+| `review/rereview.md` | Scope for a review after a block: fix registry and new commits only |
+| `review/verdict.md` | The `REVIEW-VERDICT` protocol, in the finalizer prompt only |
 | `caller/ai-review.yml` | Caller template: automatic review on open, `/review` delta re-review by comment |
 | `templates/` | Pull request and issue templates installed per repository |
 | `scripts/lib.sh` | Shared helpers: ref resolution, pull-request helper |
 | `scripts/install-review.sh` | Writes the caller file into repositories |
 | `scripts/apply-baseline.sh` | Repository settings, templates, ruleset (no CodeQL) |
+| `scripts/assemble-prompts.sh` | Builds the stage prompt files and picks the lenses for one diff |
+| `scripts/review.sh` | Runs the council stages and writes the final report |
 | `scripts/release.sh` | Cuts a release tag |
 | `scripts/test-review-steps.sh` | Tests the review workflow's shell steps offline |
 
@@ -37,11 +43,14 @@ tag, and every caller can move to it with one command.
    looks up the pull request's branch and head commit.
 2. The job installs [Pi](https://pi.dev) and Node on a fresh `ubuntu-latest`
    runner, then fetches this repository at `ci-ref`.
-3. It assembles one prompt: a scope header, `review/prelude.md`,
-   `review/guidelines.md`, then `review/verdict.md`. A re-review after a block
-   adds `review/rereview.md` and the earlier review before the verdict text.
-4. Pi reviews the checkout with two tools, `read` and `bash`, and writes the
-   report to stdout.
+3. `scripts/assemble-prompts.sh` builds one prompt file per stage from a
+   scope header, the pull request's stated intent, `review/prelude.md`, and
+   the stage's own file under `review/`; it also picks the lenses for the
+   diff (intent always; impact and tests on substantive diffs; security when
+   a trust boundary is touched). A re-review adds `review/rereview.md` and
+   the earlier review to the impact lens and the synthesizer.
+4. `scripts/review.sh` runs the council (see Reviewer architecture) with
+   two tools, `read` and `bash`, and writes the final report to stdout.
 5. The report is posted as a pull-request review comment by the job's own token.
 6. The final `REVIEW-VERDICT` line decides the job status. A `BLOCK` verdict
    fails the job; a missing verdict fails it too, because an inconclusive review
@@ -87,14 +96,15 @@ there is no server, no queue, and no long-lived agent process.
 |---|---|---|
 | `ci-ref` | required | Tag in this repository supplying the workflow and the review prompt |
 | `config-ref` | `''` | Ignored; accepted so callers installed with it keep working |
-| `model` | `opencode-go/kimi-k3.2-flash` | Reviewer model |
-| `thinking` | `high` | Thinking level, clamped to what the model supports |
+| `lens-model` / `lens-thinking` | `opencode-go/muse-ember-1.1` / `medium` | Lens finders and the finalizer |
+| `synth-model` / `synth-thinking` | `opencode-go/muse-ember-1.1` / `max` | Refuting synthesizer |
+| `critic-model` / `critic-thinking` | `opencode-go/kimi-k3.2-flash` / `max` | Cross-model critic (blocking candidates only) |
 
 ### Credentials
 
 The job reads exactly one secret, `LLM_API_KEY`, and passes it to Pi with
-`--api-key`. The name is provider-neutral: swap `model` to a different provider
-and the same secret name still works.
+`--api-key`. The name is provider-neutral: swap a stage model to a different
+provider and the same secret name still works.
 
 The write-scoped `GITHUB_TOKEN` reaches only the step that posts the comment.
 The review step, where the agent runs commands, has no token in its environment.
@@ -270,32 +280,50 @@ Skipped repositories:
 - Forks and long-inactive repositories (e.g. `rossman_sales_prediction`,
   last pushed 2022) are out of scope.
 
-The reviewer model defaults to `opencode-go/kimi-k3.2-flash` at thinking
-`high`, run by Pi 1.12.0; every repository's `LLM_API_KEY` secret holds the
-opencode-go key for that provider.
+The reviewer models default to Muse Ember for lenses (`medium`), the
+synthesizer (`max`), and the finalizer, plus Kimi K3.2 Flash (`max`) for the
+cross-model critic, run by Pi 1.12.0; every repository's `LLM_API_KEY`
+secret holds the opencode-go key for that provider.
 
-### Planned reviewer architecture (decision recorded, not yet built)
+### Reviewer architecture
 
-A council of parallel lens reviewers on Muse Ember at `medium` thinking —
-one agent per review aspect — feeding one synthesizer on Muse Ember at
-`max` thinking, which re-verifies findings, dedupes and ranks them, and
-alone emits the verdict. Chosen on the Go plan's shared allowance: Ember's
-token prices and its $60 monthly Go limit make a token cost roughly 15x
-less allowance than Kimi's, so several parallel Ember lenses plus a
-synthesizer cost a fraction of one Kimi review at `max`, while parallel
-lenses also cut wall-clock. AA scores put Ember `max` (37) within noise of
-Kimi `high` (39); Kimi `max` (44) is stronger but far more expensive in
-quota. DeepSeek V4.1 Flash `max` (40) was rejected for this role: it thinks
-~2.5x more tokens per task than Ember, erasing its larger $100 Go
-allowance. Review-prompt hardening (adversarial findings exhausting the
-3-round cap) is a separate follow-up after this architecture lands.
+Four stages per review, run by `scripts/review.sh`:
+
+1. **Lens finders** (Ember, `medium`, parallel): intent/behavior, security,
+   tests, and impact lens agents propose candidate findings only — no
+   verdicts. Each gets the diff scope, the pull request's stated intent,
+   and its own lens file. `assemble-prompts.sh` picks the lenses per diff:
+   intent always, impact/tests on substantive diffs, security only when a
+   trust boundary is touched, intent alone on docs-only diffs.
+2. **Synthesizer** (Ember, `max`): re-opens cited code, tries to refute
+   every candidate, dedupes by root cause and fingerprint, drops style and
+   pre-existing candidates, and drafts the report. No verdict yet. A failed
+   lens is noted in its prompt and the review continues.
+3. **Cross-model critic** (Kimi, `max`): runs only when the draft proposes
+   a P0/P1. With minimal context it confirms or demotes each blocking
+   finding; a demotion needs cited evidence. If the critic call fails, the
+   draft stands and the coverage note says the check was unavailable.
+4. **Finalizer** (Ember, `medium`): applies critic demotions, opens with a
+   blocking/non-blocking count, keeps the coverage note, and alone emits
+   `REVIEW-VERDICT`.
+
+Chosen on the Go plan's shared allowance: Ember's token prices and its $60
+monthly Go limit make a token cost roughly 15x less allowance than Kimi's,
+so parallel Ember lenses plus a synthesizer cost a fraction of one Kimi
+review at `max`, while parallel lenses cut wall-clock. Kimi at `max` is
+reserved for the critic, where calls are rare (blocking candidates only)
+and bounded to adjudication. DeepSeek V4.1 Flash was rejected for these
+roles: it thinks ~2.5x more tokens per task than Ember, erasing its larger
+$100 Go allowance. Findings carry stable `id:` fingerprints across rounds;
+a re-review verifies earlier P0/P1 fixes in a registry table before
+looking at new commits.
 
 ## Operations
 
 | Task | Command |
 |---|---|
-| Change the reviewer model or thinking level | edit `.github/workflows/ai-review.yml`, run `scripts/release.sh vX.Y.Z` |
-| Change the review guidelines | edit `review/guidelines.md`, run `scripts/release.sh vX.Y.Z` |
+| Change a reviewer model or thinking level | edit the stage inputs in `.github/workflows/ai-review.yml`, run `scripts/release.sh vX.Y.Z` |
+| Change the review guidelines | edit the relevant file under `review/`, run `scripts/release.sh vX.Y.Z` |
 | Change the re-review round cap | edit `MAX_ROUNDS` in `.github/workflows/ai-review.yml`, run `scripts/release.sh vX.Y.Z` |
 | Run the canary by hand | `gh workflow run canary.yml --ref v1` |
 | Run a release review by hand | `gh workflow run release-review.yml --repo joaomj/<repo> -f head=<sha>` |
@@ -356,8 +384,13 @@ for an outside contributor.
 
 - Private repositories are out of scope: a free plan cannot require a status
   check there, so a review would report without blocking.
-- Each review costs a model call of unknown size until measured, and consumes
-  Actions minutes on private repositories (public repositories are free).
+- Each review is several model calls (lenses, synthesizer, maybe the
+  cross-model critic, finalizer), still a small share of the Go allowance,
+  and consumes Actions minutes on private repositories (public repositories
+  are free).
+- Muse Ember prompts are retained by Meta for 30 days and the model is
+  limited to permitted regions; Kimi calls retain nothing. The critic sees
+  only blocking candidates, but lens prompts carry the diff and intent.
 - The reviewer sees the diff and the repository at the pull request head, not
   the runtime behavior of the change.
 - A re-review sees only the commits added since the blocked review, so a defect

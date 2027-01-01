@@ -11,8 +11,8 @@ name: AI review
 #       secrets:
 #         LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
 #
-# `scripts/install-review.sh` writes that caller. The prelude, guidelines, and
-# verdict text all come from this repository at `ci-ref`.
+# `scripts/install-review.sh` writes that caller. The prompt files under
+# `review/` all come from this repository at `ci-ref`.
 
 on:
   workflow_call:
@@ -27,17 +27,34 @@ on:
         description: Ignored; kept so existing callers keep working.
         type: string
         default: ''
-      # Planned: council of Muse Ember lens reviewers at medium thinking
-      # plus an Ember max synthesizer (see README, "Planned reviewer
-      # architecture"). Single-model defaults stay until that lands.
-      model:
-        description: Model id for the review.
+      # Council stages (see README, "Reviewer architecture"): parallel
+      # lens finders and the finalizer share the lens model; the
+      # synthesizer refutes and drafts; the cross-model critic only
+      # adjudicates proposed P0/P1 findings.
+      lens-model:
+        description: Model id for the lens finders and the finalizer.
+        type: string
+        default: opencode-go/muse-ember-1.1
+      lens-thinking:
+        description: Thinking level for the lens finders and finalizer.
+        type: string
+        default: medium
+      synth-model:
+        description: Model id for the refuting synthesizer.
+        type: string
+        default: opencode-go/muse-ember-1.1
+      synth-thinking:
+        description: Thinking level for the synthesizer.
+        type: string
+        default: max
+      critic-model:
+        description: Model id for the cross-model critic.
         type: string
         default: opencode-go/kimi-k3.2-flash
-      thinking:
-        description: Thinking level passed to the model.
+      critic-thinking:
+        description: Thinking level for the cross-model critic.
         type: string
-        default: high
+        default: max
     secrets:
       LLM_API_KEY:
         required: true
@@ -172,27 +189,33 @@ jobs:
           LAST_SHA: ${{ steps.prior.outputs.last-sha }}
         run: |
           rereview=false
+          diff_range="origin/$BASE_REF...HEAD"
           if [ -n "$LAST_SHA" ] && git merge-base --is-ancestor "$LAST_SHA" HEAD 2>/dev/null; then
             rereview=true
+            diff_range="$LAST_SHA..HEAD"
           fi
           echo "Re-review of the changes since ${LAST_SHA:-none}: $rereview"
           {
             printf 'Automated pre-merge review. Repository %s, pull request #%s, `%s` into `%s` at %s.\n\n' \
               "$GITHUB_REPOSITORY" "$PR_NUMBER" "$HEAD_REF" "$BASE_REF" "$HEAD_SHA"
-            printf 'The working directory holds the pull request head with full history. Review `git diff origin/%s...HEAD`.\n\n' "$BASE_REF"
-            cat "$RUNNER_TEMP/ci/review/prelude.md"
-            printf '\n'
-            cat "$RUNNER_TEMP/ci/review/guidelines.md"
-            printf '\n'
-            if [ "$rereview" = true ]; then
-              sed "s/@@REVIEWED_SHA@@/$LAST_SHA/g" "$RUNNER_TEMP/ci/review/rereview.md"
-              printf '<earlier-review>\n'
-              grep -Ev 'REVIEW-VERDICT|<!-- ai-review-sha' "$RUNNER_TEMP/last-review.md" || true
-              printf '</earlier-review>\n\n'
-            fi
-            cat "$RUNNER_TEMP/ci/review/verdict.md"
-          } > "$RUNNER_TEMP/prompt.md"
-          wc -c "$RUNNER_TEMP/prompt.md"
+            printf 'The working directory holds the pull request head with full history. Review `git diff %s`.\n' "$diff_range"
+          } > "$RUNNER_TEMP/scope.txt"
+          : > "$RUNNER_TEMP/intent.txt"
+          if [ -s "$RUNNER_TEMP/pr.json" ]; then
+            jq -r '[.title, .body] | map(select(. != null and . != "")) | join("\n\n") | .[0:4000]' \
+              "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/intent.txt" || : > "$RUNNER_TEMP/intent.txt"
+          fi
+          if [ "$rereview" = true ]; then
+            MODE=rereview LAST_SHA=$LAST_SHA EARLIER_REVIEW_FILE="$RUNNER_TEMP/last-review.md" \
+              SCOPE_FILE="$RUNNER_TEMP/scope.txt" INTENT_FILE="$RUNNER_TEMP/intent.txt" \
+              DIFF_RANGE="$diff_range" REVIEW_DIR="$RUNNER_TEMP/ci/review" \
+              PROMPT_DIR="$RUNNER_TEMP/prompts" bash "$RUNNER_TEMP/ci/scripts/assemble-prompts.sh"
+          else
+            MODE=full SCOPE_FILE="$RUNNER_TEMP/scope.txt" INTENT_FILE="$RUNNER_TEMP/intent.txt" \
+              DIFF_RANGE="$diff_range" REVIEW_DIR="$RUNNER_TEMP/ci/review" \
+              PROMPT_DIR="$RUNNER_TEMP/prompts" bash "$RUNNER_TEMP/ci/scripts/assemble-prompts.sh"
+          fi
+          wc -c "$RUNNER_TEMP"/prompts/*.md
 
       - name: Configure Pi
         if: steps.prior.outputs.reviewed != 'true'
@@ -208,10 +231,14 @@ jobs:
       - name: Review the pull request
         if: steps.prior.outputs.reviewed != 'true'
         env:
-          MODEL: ${{ inputs.model }}
-          THINKING: ${{ inputs.thinking }}
+          LENS_MODEL: ${{ inputs.lens-model }}
+          LENS_THINKING: ${{ inputs.lens-thinking }}
+          SYNTH_MODEL: ${{ inputs.synth-model }}
+          SYNTH_THINKING: ${{ inputs.synth-thinking }}
+          CRITIC_MODEL: ${{ inputs.critic-model }}
+          CRITIC_THINKING: ${{ inputs.critic-thinking }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          PROMPT: ${{ runner.temp }}/prompt.md
+          PROMPT_DIR: ${{ runner.temp }}/prompts
           OUT: ${{ runner.temp }}/review.md
         run: bash "$RUNNER_TEMP/ci/scripts/review.sh"
 
@@ -224,8 +251,8 @@ jobs:
           {
             printf '## AI review\n\n'
             printf '<!-- ai-review-sha: %s -->\n' "$HEAD_SHA"
-            printf '<sub>Round %s of %s at `%s`. Model `%s`, review prompt `%s`.</sub>\n\n' \
-              "$ROUND" "$MAX_ROUNDS" "${HEAD_SHA:0:7}" "${{ inputs.model }}" "${{ inputs.ci-ref }}"
+            printf '<sub>Round %s of %s at `%s`. Models lens `%s`, synth `%s`, critic `%s`; review prompt `%s`.</sub>\n\n' \
+              "$ROUND" "$MAX_ROUNDS" "${HEAD_SHA:0:7}" "${{ inputs.lens-model }}" "${{ inputs.synth-model }}" "${{ inputs.critic-model }}" "${{ inputs.ci-ref }}"
             cat "$RUNNER_TEMP/review.md"
           } > "$RUNNER_TEMP/comment.md"
           gh pr review "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --comment --body-file "$RUNNER_TEMP/comment.md"

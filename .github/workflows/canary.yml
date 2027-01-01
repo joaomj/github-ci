@@ -12,14 +12,30 @@ name: Canary
 on:
   workflow_dispatch:
     inputs:
-      model:
-        description: Model id for the canary review.
+      lens-model:
+        description: Model id for the lens finders and finalizer.
+        type: string
+        default: opencode-go/muse-ember-1.1
+      lens-thinking:
+        description: Thinking level for the lens finders and finalizer.
+        type: string
+        default: medium
+      synth-model:
+        description: Model id for the synthesizer.
+        type: string
+        default: opencode-go/muse-ember-1.1
+      synth-thinking:
+        description: Thinking level for the synthesizer.
+        type: string
+        default: max
+      critic-model:
+        description: Model id for the cross-model critic.
         type: string
         default: opencode-go/kimi-k3.2-flash
-      thinking:
-        description: Thinking level passed to the model.
+      critic-thinking:
+        description: Thinking level for the cross-model critic.
         type: string
-        default: high
+        default: max
 
 permissions:
   contents: read
@@ -57,14 +73,13 @@ jobs:
           {
             printf 'Automated canary review. Repository %s at %s, checking that the review machinery works.\n\n' \
               "$GITHUB_REPOSITORY" "$GITHUB_SHA"
-            printf 'Review the most recent commit only: run `git show HEAD`. Keep the report short.\n\n'
-            cat review/prelude.md
-            printf '\n'
-            cat review/guidelines.md
-            printf '\n'
-            cat review/verdict.md
-          } > "$RUNNER_TEMP/prompt.md"
-          wc -c "$RUNNER_TEMP/prompt.md"
+            printf 'Review the most recent commit only: run `git show HEAD`. Keep the report short.\n'
+          } > "$RUNNER_TEMP/scope.txt"
+          git log -1 --pretty=%B HEAD | head -c 4000 > "$RUNNER_TEMP/intent.txt" || : > "$RUNNER_TEMP/intent.txt"
+          MODE=full SCOPE_FILE="$RUNNER_TEMP/scope.txt" INTENT_FILE="$RUNNER_TEMP/intent.txt" \
+            DIFF_RANGE='HEAD^..HEAD' REVIEW_DIR=review \
+            PROMPT_DIR="$RUNNER_TEMP/prompts" bash scripts/assemble-prompts.sh
+          wc -c "$RUNNER_TEMP"/prompts/*.md
 
       - name: Configure Pi
         run: |
@@ -78,10 +93,14 @@ jobs:
 
       - name: Review
         env:
-          MODEL: ${{ inputs.model }}
-          THINKING: ${{ inputs.thinking }}
+          LENS_MODEL: ${{ inputs.lens-model }}
+          LENS_THINKING: ${{ inputs.lens-thinking }}
+          SYNTH_MODEL: ${{ inputs.synth-model }}
+          SYNTH_THINKING: ${{ inputs.synth-thinking }}
+          CRITIC_MODEL: ${{ inputs.critic-model }}
+          CRITIC_THINKING: ${{ inputs.critic-thinking }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          PROMPT: ${{ runner.temp }}/prompt.md
+          PROMPT_DIR: ${{ runner.temp }}/prompts
           OUT: ${{ runner.temp }}/review.md
         run: bash scripts/review.sh
 
