@@ -274,6 +274,22 @@ The reviewer model defaults to `opencode-go/kimi-k3.2-flash` at thinking
 `high`, run by Pi 1.12.0; every repository's `LLM_API_KEY` secret holds the
 opencode-go key for that provider.
 
+### Planned reviewer architecture (decision recorded, not yet built)
+
+A council of parallel lens reviewers on Muse Ember at `medium` thinking —
+one agent per review aspect — feeding one synthesizer on Muse Ember at
+`max` thinking, which re-verifies findings, dedupes and ranks them, and
+alone emits the verdict. Chosen on the Go plan's shared allowance: Ember's
+token prices and its $60 monthly Go limit make a token cost roughly 15x
+less allowance than Kimi's, so several parallel Ember lenses plus a
+synthesizer cost a fraction of one Kimi review at `max`, while parallel
+lenses also cut wall-clock. AA scores put Ember `max` (37) within noise of
+Kimi `high` (39); Kimi `max` (44) is stronger but far more expensive in
+quota. DeepSeek V4.1 Flash `max` (40) was rejected for this role: it thinks
+~2.5x more tokens per task than Ember, erasing its larger $100 Go
+allowance. Review-prompt hardening (adversarial findings exhausting the
+3-round cap) is a separate follow-up after this architecture lands.
+
 ## Operations
 
 | Task | Command |

@@ -27,6 +27,9 @@ on:
         description: Ignored; kept so existing callers keep working.
         type: string
         default: ''
+      # Planned: council of Muse Ember lens reviewers at medium thinking
+      # plus an Ember max synthesizer (see README, "Planned reviewer
+      # architecture"). Single-model defaults stay until that lands.
       model:
         description: Model id for the review.
         type: string
