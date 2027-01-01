@@ -20,7 +20,7 @@ mkdir -p "$t/bin" "$t/repo" "$t/rt"
 
 step() {
   yq -r ".jobs.review.steps[] | select(.name == \"$1\") | .run" "$wf" \
-    | sed -e 's/\${{ inputs.model }}/model/g' -e 's/\${{ inputs.ci-ref }}/ref/g'
+    | sed -E 's/\$\{\{[^}]*\}\}/x/g'
 }
 step "Find the pull request" > "$t/find.sh"
 step "Check earlier reviews" > "$t/history.sh"
@@ -44,6 +44,7 @@ git -c user.name=t -c user.email=t@t commit -q --allow-empty -m b; b=$(git rev-p
 git checkout -q -b rewritten "$a"
 git -c user.name=t -c user.email=t@t commit -q --allow-empty -m c; c=$(git rev-parse HEAD)
 git checkout -q --detach "$b"
+git update-ref refs/remotes/origin/main "$b"
 ln -s "$root" "$t/rt/ci"
 
 export PATH="$t/bin:$PATH" RUNNER_TEMP="$t/rt" FIXTURE="$t/reviews.json" POSTED="$t/posted.md" \
@@ -59,7 +60,7 @@ expect() {
   local name=$1 want_rc=$2 want_round=$3 want_mode=$4; shift 4
   printf '%s' "$*" | jq -s '[.]' > "$FIXTURE"
   local out=$t/out rc=0 mode round last_sha
-  : > "$out"; rm -f "$RUNNER_TEMP/prompt.md"
+  : > "$out"; rm -rf "$RUNNER_TEMP/prompts" "$RUNNER_TEMP/prompt.md" "$RUNNER_TEMP/scope.txt" "$RUNNER_TEMP/intent.txt"
   GITHUB_OUTPUT=$out bash -e "$t/history.sh" > "$t/log" 2>&1 || rc=$?
   round=$(sed -n 's/^round=//p' "$out")
   last_sha=$(sed -n 's/^last-sha=//p' "$out")
@@ -67,7 +68,7 @@ expect() {
   elif [ "$rc" -ne 0 ]; then mode=capped
   else
     LAST_SHA=$last_sha bash -e "$t/assemble.sh" > /dev/null
-    if grep -q '^## Re-review' "$RUNNER_TEMP/prompt.md"; then mode=rereview; else mode=full; fi
+    if grep -q '^## Re-review' "$RUNNER_TEMP/prompts/synth.md"; then mode=rereview; else mode=full; fi
   fi
   if [ "$rc" = "$want_rc" ] && [ "$round" = "$want_round" ] && [ "$mode" = "$want_mode" ]; then
     printf 'ok    %s\n' "$name"
@@ -83,10 +84,11 @@ check() { if eval "$2"; then printf 'ok    %s\n' "$1"; else printf 'FAIL  %s\n' 
 expect "first review is full"                0 1 full
 expect "a pass is final"                     0 "" skip "$(bot $'## AI review\nREVIEW-VERDICT: PASS')"
 expect "a block is re-reviewed"              0 2 rereview "$(block "$a")"
-check  "re-review names the reviewed commit" "grep -q \"git diff $a..HEAD\" '$RUNNER_TEMP/prompt.md'"
-check  "re-review quotes the earlier finding" "sed -n '/<earlier-review>/,/<\/earlier-review>/p' '$RUNNER_TEMP/prompt.md' | grep -q 'bug in x'"
-check  "earlier verdict is not quoted"       "! sed -n '/<earlier-review>/,/<\/earlier-review>/p' '$RUNNER_TEMP/prompt.md' | grep -q REVIEW-VERDICT"
-check  "no placeholder is left"              "! grep -q @@ '$RUNNER_TEMP/prompt.md'"
+check  "re-review names the reviewed commit" "grep -q \"git diff $a..HEAD\" '$RUNNER_TEMP/scope.txt' && grep -q \"git diff $a..HEAD\" '$RUNNER_TEMP/prompts/synth.md'"
+check  "re-review quotes the earlier finding" "sed -n '/<earlier-review>/,/<\/earlier-review>/p' '$RUNNER_TEMP/prompts/synth.md' | grep -q 'bug in x'"
+check  "earlier verdict is not quoted"       "! sed -n '/<earlier-review>/,/<\/earlier-review>/p' '$RUNNER_TEMP/prompts/synth.md' | grep -q REVIEW-VERDICT"
+check  "no placeholder is left"              "! grep -rq '@@' '$RUNNER_TEMP/prompts'"
+check  "lens prompts are assembled"          "[ -s '$RUNNER_TEMP/prompts/lenses.txt' ] && [ -s '$RUNNER_TEMP/prompts/lens-intent.md' ] && [ -s '$RUNNER_TEMP/prompts/critic.md' ] && [ -s '$RUNNER_TEMP/prompts/final.md' ]"
 expect "a review without a commit is full"   0 2 full "$(bot $'## AI review\nREVIEW-VERDICT: BLOCK')"
 expect "a force push falls back to full"     0 2 full "$(block "$c")"
 expect "an unknown commit falls back to full" 0 2 full "$(block 1111111111111111111111111111111111111111)"
@@ -129,11 +131,13 @@ cat > "$t/bin/pi" <<'P'
 cat "$PI_FIXTURE"
 P
 chmod +x "$t/bin/pi"
-printf 'prompt\n' > "$t/prompt.md"
+mkdir -p "$t/prompts"
+printf 'intent\n' > "$t/prompts/lenses.txt"
+for p in lens-intent synth critic final; do printf 'stage %s\n' "$p" > "$t/prompts/$p.md"; done
 # verdict NAME WANT REPORT; WANT is PASS, BLOCK, or none.
 verdict() {
   printf '%s\n' "$3" > "$t/fixture.md"
-  PI_FIXTURE=$t/fixture.md PROMPT=$t/prompt.md OUT=$t/report.md MODEL=m THINKING=t LLM_API_KEY=k \
+  PI_FIXTURE=$t/fixture.md PROMPT_DIR=$t/prompts OUT=$t/report.md LENS_MODEL=m LENS_THINKING=t SYNTH_MODEL=m SYNTH_THINKING=t CRITIC_MODEL=m CRITIC_THINKING=t LLM_API_KEY=k \
     bash "$root/scripts/review.sh" > /dev/null 2>&1
   local got
   got=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$t/report.md" | tail -1 | grep -Eo 'BLOCK|PASS' || echo none)
@@ -153,5 +157,39 @@ verdict "an unclear report stays without one" none  'I looked around and it seem
 verdict "a written BLOCK wins"                BLOCK $'No actionable P0–P3 findings identified.\nREVIEW-VERDICT: BLOCK'
 verdict "a written PASS wins"                 PASS  $'### [P1] x\nREVIEW-VERDICT: PASS'
 check  "a written verdict is not appended to" "[ \"$(grep -c REVIEW-VERDICT "$t/report.md")\" = 1 ]"
+
+
+# Council staging: lenses run in parallel, the critic only on a draft
+# that proposes P0/P1, and a failed lens does not fail the review.
+cat > "$t/bin/pi" <<'P'
+#!/bin/sh
+echo call >> "$PI_CALLS"
+case "$*" in
+  *FAILLENS*) exit 3 ;;
+  *stagefinal*) printf '%s\n' "$FINAL_OUT" ;;
+  *stagecritic*) printf 'id: src/x.py#f CONFIRM\n' ;;
+  *stagesynth*) printf '%s\n' "$SYNTH_OUT" ;;
+  *) printf 'No candidate findings.\n' ;;
+esac
+P
+chmod +x "$t/bin/pi"
+mkdir -p "$t/council"
+printf 'intent\nimpact\n' > "$t/council/lenses.txt"
+printf 'stage lens LENSMARK\n' > "$t/council/lens-intent.md"
+printf 'stage lens FAILLENS\n' > "$t/council/lens-impact.md"
+printf 'stagesynth\n' > "$t/council/synth.md"
+printf 'stagecritic\n' > "$t/council/critic.md"
+printf 'stagefinal\n' > "$t/council/final.md"
+council() {
+  : > "$t/calls"
+  PI_CALLS=$t/calls SYNTH_OUT="$1" FINAL_OUT="$2" PROMPT_DIR=$t/council OUT=$t/creport.md LENS_MODEL=m LENS_THINKING=t SYNTH_MODEL=m SYNTH_THINKING=t CRITIC_MODEL=m CRITIC_THINKING=t LLM_API_KEY=k bash "$root/scripts/review.sh" > /dev/null 2>&1
+}
+council 'No actionable P0-P3 findings identified.' 'No actionable P0-P3 findings identified.'
+check  "a failed lens does not fail the review" "grep -q 'REVIEW-VERDICT: PASS' '$t/creport.md'"
+check  "the critic is skipped on a clean draft" "[ \"$(grep -c call "$t/calls")\" = 4 ]"
+council '### [P1] id: src/x.py#f Broken' '### [P1] id: src/x.py#f Broken
+REVIEW-VERDICT: BLOCK'
+check  "the critic runs on a blocking draft" "[ \"$(grep -c call "$t/calls")\" = 5 ]"
+check  "the final report keeps the block" "grep -q 'REVIEW-VERDICT: BLOCK' '$t/creport.md'"
 
 exit "$failed"

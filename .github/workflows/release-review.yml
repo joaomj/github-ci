@@ -36,14 +36,30 @@ on:
         description: Previous release; defaults to the newest vX.Y.Z tag reachable from head.
         type: string
         default: ''
-      model:
-        description: Model id for the review.
+      lens-model:
+        description: Model id for the lens finders and the finalizer.
+        type: string
+        default: opencode-go/muse-ember-1.1
+      lens-thinking:
+        description: Thinking level for the lens finders and finalizer.
+        type: string
+        default: medium
+      synth-model:
+        description: Model id for the refuting synthesizer.
+        type: string
+        default: opencode-go/muse-ember-1.1
+      synth-thinking:
+        description: Thinking level for the synthesizer.
+        type: string
+        default: max
+      critic-model:
+        description: Model id for the cross-model critic.
         type: string
         default: opencode-go/kimi-k3.2-flash
-      thinking:
-        description: Thinking level passed to the model.
+      critic-thinking:
+        description: Thinking level for the cross-model critic.
         type: string
-        default: high
+        default: max
     secrets:
       LLM_API_KEY:
         required: true
@@ -110,14 +126,13 @@ jobs:
           {
             printf 'Automated pre-release review. Repository %s, release candidate %s, previous release `%s`.\n\n' \
               "$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" "$BASE"
-            printf 'The working directory holds the release candidate with full history. Review `git diff %s..HEAD`: every change since the previous release, which reaches users together. Where the guidelines say pull request, read release.\n\n' "$BASE"
-            cat "$RUNNER_TEMP/ci/review/prelude.md"
-            printf '\n'
-            cat "$RUNNER_TEMP/ci/review/guidelines.md"
-            printf '\n'
-            cat "$RUNNER_TEMP/ci/review/verdict.md"
-          } > "$RUNNER_TEMP/prompt.md"
-          wc -c "$RUNNER_TEMP/prompt.md"
+            printf 'The working directory holds the release candidate with full history. Review `git diff %s..HEAD`: every change since the previous release, which reaches users together. Where the prompts say pull request, read release.\n' "$BASE"
+          } > "$RUNNER_TEMP/scope.txt"
+          : > "$RUNNER_TEMP/intent.txt"
+          MODE=full SCOPE_FILE="$RUNNER_TEMP/scope.txt" INTENT_FILE="$RUNNER_TEMP/intent.txt" \
+            DIFF_RANGE="$BASE..HEAD" REVIEW_DIR="$RUNNER_TEMP/ci/review" \
+            PROMPT_DIR="$RUNNER_TEMP/prompts" bash "$RUNNER_TEMP/ci/scripts/assemble-prompts.sh"
+          wc -c "$RUNNER_TEMP"/prompts/*.md
 
       - name: Configure Pi
         run: |
@@ -131,23 +146,29 @@ jobs:
 
       - name: Review the release
         env:
-          MODEL: ${{ inputs.model }}
-          THINKING: ${{ inputs.thinking }}
+          LENS_MODEL: ${{ inputs.lens-model }}
+          LENS_THINKING: ${{ inputs.lens-thinking }}
+          SYNTH_MODEL: ${{ inputs.synth-model }}
+          SYNTH_THINKING: ${{ inputs.synth-thinking }}
+          CRITIC_MODEL: ${{ inputs.critic-model }}
+          CRITIC_THINKING: ${{ inputs.critic-thinking }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          PROMPT: ${{ runner.temp }}/prompt.md
+          PROMPT_DIR: ${{ runner.temp }}/prompts
           OUT: ${{ runner.temp }}/review.md
         run: bash "$RUNNER_TEMP/ci/scripts/review.sh"
 
       - name: Report and enforce the verdict
         env:
           BASE: ${{ steps.range.outputs.base }}
-          MODEL: ${{ inputs.model }}
+          LENS_MODEL: ${{ inputs.lens-model }}
+          SYNTH_MODEL: ${{ inputs.synth-model }}
+          CRITIC_MODEL: ${{ inputs.critic-model }}
           CI_REF: ${{ inputs.ci-ref }}
         run: |
           {
             printf '## Release review\n\n'
-            printf '<sub>`%s..%s`. Model `%s`, review prompt `%s`.</sub>\n\n' \
-              "$BASE" "$(git rev-parse --short HEAD)" "$MODEL" "$CI_REF"
+            printf '<sub>`%s..%s`. Models lens `%s`, synth `%s`, critic `%s`; review prompt `%s`.</sub>\n\n' \
+              "$BASE" "$(git rev-parse --short HEAD)" "$LENS_MODEL" "$SYNTH_MODEL" "$CRITIC_MODEL" "$CI_REF"
             cat "$RUNNER_TEMP/review.md"
           } >> "$GITHUB_STEP_SUMMARY"
           verdict=$(grep -Eo 'REVIEW-VERDICT: *(BLOCK|PASS)' "$RUNNER_TEMP/review.md" | tail -1 | grep -Eo 'BLOCK|PASS' || true)
